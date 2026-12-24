@@ -1,0 +1,93 @@
+name: Publicar app Android
+
+# Gera o app, assina com a chave de upload e envia ao Google Play. Roda só quando alguém pede.
+# Precisa dos secrets UPLOAD_KEYSTORE_BASE64 (arquivo da chave) e UPLOAD_KEY_INFO (o .txt com as senhas).
+on:
+  workflow_dispatch:
+    inputs:
+      faixa:
+        description: Faixa do Google Play
+        type: choice
+        options: [internal, alpha, beta, production]
+        default: internal
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency: publicar-play
+
+env:
+  PROJETO: clinica-estetica-a219
+
+jobs:
+  publicar:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir a chave de upload
+        env:
+          CHAVE: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          DADOS: ${{ secrets.UPLOAD_KEY_INFO }}
+        run: |
+          [ -n "$CHAVE" ] || { echo "::error::Falta o secret UPLOAD_KEYSTORE_BASE64"; exit 1; }
+          [ -n "$DADOS" ] || { echo "::error::Falta o secret UPLOAD_KEY_INFO"; exit 1; }
+          printf '%s' "$CHAVE" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/upload.keystore"
+          # O caminho da chave no .txt é o do computador; aqui vale o do servidor.
+          printf '%s\n' "$DADOS" | tr -d '\r' | grep -v '^keystore=' | sed '1s/^\xef\xbb\xbf//' > "$RUNNER_TEMP/upload.txt"
+          echo "keystore=$RUNNER_TEMP/upload.keystore" >> "$RUNNER_TEMP/upload.txt"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+        working-directory: frontend
+      - run: npm install -g firebase-tools@14
+      - run: chmod +x frontend/android/gradlew
+      - id: google
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/579519704866/locations/global/workloadIdentityPools/github-push/providers/github
+          service_account: publicar-site@clinica-estetica-a219.iam.gserviceaccount.com
+      - name: Buscar a configuração do site no Firebase
+        working-directory: frontend
+        run: |
+          firebase apps:list WEB --project "$PROJETO" --json > "$RUNNER_TEMP/apps.json" || { cat "$RUNNER_TEMP/apps.json"; exit 1; }
+          APP=$(node -p 'require(process.env.RUNNER_TEMP + "/apps.json").result[0].appId')
+          firebase apps:sdkconfig WEB "$APP" --project "$PROJETO" --json > "$RUNNER_TEMP/sdk.json" || { cat "$RUNNER_TEMP/sdk.json"; exit 1; }
+          node -e '
+            const config = require(process.env.RUNNER_TEMP + "/sdk.json").result.sdkConfig;
+            const campos = {
+              API_KEY: "apiKey",
+              AUTH_DOMAIN: "authDomain",
+              PROJECT_ID: "projectId",
+              STORAGE_BUCKET: "storageBucket",
+              MESSAGING_SENDER_ID: "messagingSenderId",
+              APP_ID: "appId"
+            };
+            const linhas = Object.entries(campos).map(([nome, chave]) => {
+              if (!config[chave]) throw new Error("Falta " + chave + " na configuração do Firebase");
+              return `VITE_FIREBASE_${nome}=${config[chave]}`;
+            });
+            require("fs").writeFileSync(".env", linhas.join("\n") + "\n");
+          '
+      - name: Pedir acesso ao Google Play
+        id: play
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/579519704866/locations/global/workloadIdentityPools/github-push/providers/github
+          service_account: publicar-site@clinica-estetica-a219.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+      - name: Gerar, assinar e enviar
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.play.outputs.access_token }}
+          FAIXA: ${{ inputs.faixa }}
+        run: |
+          UPLOAD_KEY_INFO="$RUNNER_TEMP/upload.txt" node scripts/publicar-play.mjs --faixa "$FAIXA"

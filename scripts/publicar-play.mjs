@@ -8,6 +8,7 @@
 //
 // Variáveis de ambiente (todas opcionais):
 //   PLAY_SERVICE_ACCOUNT  JSON da conta de serviço com acesso ao Play Console
+//   GOOGLE_ACCESS_TOKEN   token já pronto (GitHub Actions), no lugar do JSON
 //   UPLOAD_KEY_INFO       arquivo com keystore/alias/storepass/keypass
 //   JAVA_HOME             JDK 21+
 import { spawnSync } from "node:child_process";
@@ -101,13 +102,13 @@ function ensureLocalProperties() {
   writeFileSync(file, `sdk.dir=${sdk.replace(/\\/g, "/").replace(/:/g, "\\:")}\n`);
 }
 
-function bumpVersion() {
+function bumpVersion(playCode = 0) {
   const gradle = readFileSync(gradleFile, "utf8");
   const match = gradle.match(/versionCode (\d+)/);
   if (!match) {
     fail("Não achei versionCode em frontend/android/app/build.gradle.");
   }
-  const code = Number(match[1]) + 1;
+  const code = Math.max(Number(match[1]), playCode) + 1;
   const name = `1.0.${code}`;
   previousGradle = gradle;
   writeFileSync(gradleFile, gradle
@@ -160,6 +161,9 @@ function buildAndSign() {
 }
 
 async function accessToken() {
+  if (process.env.GOOGLE_ACCESS_TOKEN) {
+    return process.env.GOOGLE_ACCESS_TOKEN;
+  }
   if (!existsSync(serviceAccountPath)) {
     fail(`Não achei a conta de serviço: ${serviceAccountPath}`);
   }
@@ -239,7 +243,24 @@ async function upload(versionName) {
   return { versionCode: bundle.versionCode, status };
 }
 
-const version = bumpVersion();
+// Maior número de versão já enviado ao Play, para não repetir quando o build.gradle está atrás.
+async function latestPlayCode() {
+  const token = await accessToken();
+  const edit = await call(token, "POST", `${API}/edits`, {});
+  const { bundles = [] } = await call(token, "GET", `${API}/edits/${edit.id}/bundles`);
+  await call(token, "DELETE", `${API}/edits/${edit.id}`);
+  return Math.max(0, ...bundles.map((bundle) => bundle.versionCode));
+}
+
+let playCode = 0;
+if (!skipUpload) {
+  try {
+    playCode = await latestPlayCode();
+  } catch (error) {
+    fail(`Sem acesso ao app no Google Play: ${error.message}`);
+  }
+}
+const version = bumpVersion(playCode);
 console.log(`Versão ${version.name} (código ${version.code})`);
 buildAndSign();
 console.log(`\n.aab assinado: ${signedAab}`);
