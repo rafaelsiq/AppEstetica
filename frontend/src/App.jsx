@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut
 } from "firebase/auth";
@@ -9,6 +10,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   onSnapshot,
   serverTimestamp,
@@ -25,8 +27,8 @@ import ClinicNoticeRunner from "./ClinicNoticeRunner";
 import ClinicPushBanner from "./ClinicPushBanner";
 import { isNativeApp } from "./pushSubscribe";
 import { saveFile } from "./saveFile";
-import { createFirstContactLink, createShareLink, importFirstContactRequest, importSubmittedLink, isClientFeedback, sanitizeLogoDataUrl, shareUrl, syncClinicLogo, syncEvolutionInstagram, updateEvolutionLink } from "./shareLinks";
-import { EVOLUTION_HIGHLIGHT_LIMIT, EVOLUTION_TEXT_LIMIT, sanitizeEvolutionStory, wellnessScore } from "./evolutionStory";
+import { createFirstContactLink, createShareLink, importFirstContactRequest, importSubmittedLink, isClientFeedback, revokeShareLinks, sanitizeLogoDataUrl, shareUrl, syncClinicLogo, syncEvolutionInstagram, updateEvolutionLink } from "./shareLinks";
+import { EVOLUTION_HIGHLIGHT_LIMIT, EVOLUTION_TEXT_LIMIT, hasMetric, sanitizeEvolutionStory, wellnessScore } from "./evolutionStory";
 import {
   appointmentAgendaDate,
   approvalMessage,
@@ -69,6 +71,42 @@ const TABS = {
   SERVICOS: "servicos",
   AVISOS: "avisos"
 };
+
+const ANSWER_LABELS = {
+  painAreas: "Regiões com dor",
+  painRadiatesOption: "Dor pontual ou irradiada",
+  painTypeOptions: "Tipo de dor",
+  painTriggerOptions: "O que piora",
+  painScale: "Intensidade da dor",
+  goalOption: "Objetivo principal",
+  playsSport: "Pratica esporte",
+  sportOptions: "Esportes",
+  hadPreviousTreatment: "Já fez tratamento",
+  previousTreatmentTypes: "Tratamentos anteriores",
+  aestheticGoalOptions: "Objetivos estéticos",
+  habitOptions: "Hábitos",
+  healthConditions: "Condições de saúde",
+  pregnant: "Gestante",
+  lactating: "Lactante"
+};
+
+function describeAnswer(field, value) {
+  if (Array.isArray(value)) {
+    return value.length ? value.join(", ") : "nada marcado";
+  }
+  if (field === "painRadiatesOption") {
+    return formatChoiceLabel(PAIN_RADIATION_OPTIONS, value);
+  }
+  if (field === "goalOption") {
+    return formatChoiceLabel(GOAL_OPTIONS, value);
+  }
+  return { yes: "Sim", no: "Não", sim: "Sim", nao: "Não" }[value] || String(value || "não informado");
+}
+
+function tabFromAddress() {
+  const name = window.location.hash.replace(/^#\//, "");
+  return Object.values(TABS).includes(name) ? name : TABS.INICIO;
+}
 
 const UNDETERMINED_SERVICE_LABEL = "Serviço indeterminado";
 
@@ -682,8 +720,8 @@ function buildEmptyCheckpoint() {
     date: getTodayISODate(),
     sessionNumber: "",
     sessionType: "",
-    painLevel: "0",
-    stressLevel: "0",
+    painLevel: "",
+    stressLevel: "",
     sleepHours: "",
     observations: "",
     parameterValues: {}
@@ -702,7 +740,7 @@ function getNextSessionNumber(items) {
 }
 
 function ScaleChoice({ label, hint, value, onChange }) {
-  const selected = Math.min(10, Math.max(0, Number(value) || 0));
+  const selected = value === "" || value === null || value === undefined ? null : Math.min(10, Math.max(0, Number(value) || 0));
   return (
     <div className="scale-choice">
       <div className="scale-choice-label">
@@ -716,7 +754,7 @@ function ScaleChoice({ label, hint, value, onChange }) {
             type="button"
             className={selected === level ? "is-selected" : ""}
             aria-pressed={selected === level}
-            onClick={() => onChange(String(level))}
+            onClick={() => onChange(selected === level ? "" : String(level))}
           >
             {level}
           </button>
@@ -1201,8 +1239,8 @@ function formatAwayClosure(closure) {
   return normalized.recurring ? `Toda ${day} · ${range}` : range;
 }
 
-const AGENDA_DAY_START = 8 * 60;
-const AGENDA_DAY_END = 19 * 60;
+const AGENDA_DAY_START = 7 * 60;
+const AGENDA_DAY_END = 22 * 60;
 
 function agendaPlacement(startMinutes, durationMinutes) {
   const start = Math.max(AGENDA_DAY_START, Math.min(startMinutes, AGENDA_DAY_END - 30));
@@ -1276,6 +1314,18 @@ function getAppointmentDateTimeMillis(appointment) {
   const isoDateTime = `${appointment.date}T${appointment.time || "00:00"}`;
   const parsed = Date.parse(isoDateTime);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+// Atendimentos novos guardam o identificador da cliente; os antigos só têm o nome.
+function findClientForAppointment(clients, appointment) {
+  if (appointment?.clientId) {
+    const byId = clients.find((client) => client.id === appointment.clientId);
+    if (byId) {
+      return byId;
+    }
+  }
+  const nameKey = normalizeClientNameKey(appointment?.client);
+  return clients.find((client) => normalizeClientNameKey(client.name) === nameKey) || null;
 }
 
 function normalizeClientNameKey(value) {
@@ -2111,19 +2161,19 @@ function EvolutionPhonePreview({ clinicName, clientName, highlight, comments, ho
             <div className="evolution-phone-stats">
               <div>
                 <span>Bem-estar</span>
-                <strong>{wellnessScore(latest)}</strong>
+                <strong>{wellnessScore(latest) ?? "—"}</strong>
               </div>
               <div>
                 <span>Dor</span>
-                <strong>{latest.painLevel ?? 0}</strong>
+                <strong>{latest.painLevel ?? "—"}</strong>
               </div>
               <div>
                 <span>Estresse</span>
-                <strong>{latest.stressLevel ?? 0}</strong>
+                <strong>{latest.stressLevel ?? "—"}</strong>
               </div>
               <div>
                 <span>Sono</span>
-                <strong>{formatChartNumber(latest.sleepHours)} h</strong>
+                <strong>{formatSleepChip(latest.sleepHours)}</strong>
               </div>
             </div>
           ) : (
@@ -2330,21 +2380,21 @@ function formatDayMonth(dateValue) {
 }
 
 function formatSleepChip(hours, feedback) {
-  const numeric = Number(hours);
+  const numeric = hours === null || hours === undefined || hours === "" ? NaN : Number(hours);
   if (feedback) {
     if (numeric === 7.5) return "7 a 8 h";
     if (numeric === 6) return "5 a 6 h";
     if (numeric === 4) return "menos de 5 h";
     if (numeric === 9) return "mais de 8 h";
   }
-  if (!Number.isFinite(numeric) || hours === "" || hours === null || hours === undefined) {
+  if (!Number.isFinite(numeric)) {
     return "—";
   }
   const text = Number.isInteger(numeric) ? String(numeric) : String(Math.round(numeric * 10) / 10).replace(".", ",");
   return `${text} h`;
 }
 
-function SessionDetail({ checkpoint, photos, onDelete }) {
+function SessionDetail({ checkpoint, photos, onDelete, onEdit }) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   if (!checkpoint) {
@@ -2386,6 +2436,17 @@ function SessionDetail({ checkpoint, photos, onDelete }) {
           </button>
           {menuOpen ? (
             <div className="session-detail-menu-dropdown">
+              {feedback ? null : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onEdit(checkpoint);
+                  }}
+                >
+                  Editar sessão
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2402,15 +2463,15 @@ function SessionDetail({ checkpoint, photos, onDelete }) {
       <div className="session-stat-grid">
         <div>
           <span>Bem-estar</span>
-          <strong>{wellnessScore(checkpoint)}</strong>
+          <strong>{wellnessScore(checkpoint) ?? "—"}</strong>
         </div>
         <div>
           <span>Dor</span>
-          <strong>{checkpoint.painLevel ?? 0}</strong>
+          <strong>{checkpoint.painLevel ?? "—"}</strong>
         </div>
         <div>
           <span>Estresse</span>
-          <strong>{checkpoint.stressLevel ?? 0}</strong>
+          <strong>{checkpoint.stressLevel ?? "—"}</strong>
         </div>
         <div>
           <span>Sono</span>
@@ -2505,7 +2566,8 @@ function PhotoAnalysisSummary({ analysis, onRemove, removeLabel = "Excluir" }) {
   );
 }
 
-function ProgressLineChart({ title, points, firstMetric, secondMetric, maxValue }) {
+function ProgressLineChart({ title, points: allPoints, firstMetric, secondMetric, maxValue }) {
+  const points = allPoints.filter((item) => hasMetric(item, firstMetric.field) || hasMetric(item, secondMetric.field));
   const domain = { min: 0, max: maxValue, ticks: [0, maxValue / 2, maxValue] };
   if (points.length < 2) {
     return (
@@ -2525,7 +2587,9 @@ function ProgressLineChart({ title, points, firstMetric, secondMetric, maxValue 
 
   const geometry = chartGeometry(points.length, domain);
   const line = (fieldName) => points
-    .map((item, index) => `${index === 0 ? "M" : "L"} ${geometry.x(index)} ${geometry.y(item[fieldName])}`)
+    .map((item, index) => (hasMetric(item, fieldName) ? { value: item[fieldName], index } : null))
+    .filter(Boolean)
+    .map((point, order) => `${order === 0 ? "M" : "L"} ${geometry.x(point.index)} ${geometry.y(point.value)}`)
     .join(" ");
 
   return (
@@ -2550,8 +2614,8 @@ function ProgressLineChart({ title, points, firstMetric, secondMetric, maxValue 
         <path d={line(secondMetric.field)} fill="none" stroke="#b8946a" strokeWidth="2.2" strokeDasharray="5 4" strokeLinejoin="round" strokeLinecap="round" />
         {points.map((item, index) => (
           <g key={`${item.date}-${index}`}>
-            <circle cx={geometry.x(index)} cy={geometry.y(item[firstMetric.field])} r="3.5" fill="#1f4d43" />
-            <circle cx={geometry.x(index)} cy={geometry.y(item[secondMetric.field])} r="3.5" fill="#b8946a" />
+            {hasMetric(item, firstMetric.field) ? <circle cx={geometry.x(index)} cy={geometry.y(item[firstMetric.field])} r="3.5" fill="#1f4d43" /> : null}
+            {hasMetric(item, secondMetric.field) ? <circle cx={geometry.x(index)} cy={geometry.y(item[secondMetric.field])} r="3.5" fill="#b8946a" /> : null}
           </g>
         ))}
       </svg>
@@ -2559,7 +2623,8 @@ function ProgressLineChart({ title, points, firstMetric, secondMetric, maxValue 
   );
 }
 
-function SleepBarChart({ points }) {
+function SleepBarChart({ points: allPoints }) {
+  const points = allPoints.filter((item) => hasMetric(item, "sleepHours"));
   const average = points.length
     ? points.reduce((sum, item) => sum + (Number(item.sleepHours) || 0), 0) / points.length
     : 0;
@@ -2631,7 +2696,9 @@ function SleepBarChart({ points }) {
 }
 
 function WellnessScoreChart({ points }) {
-  const scorePoints = points.map((item) => ({ date: item.date, value: wellnessScore(item) }));
+  const scorePoints = points
+    .map((item) => ({ date: item.date, value: wellnessScore(item) }))
+    .filter((item) => item.value !== null);
   const first = scorePoints[0];
   const last = scorePoints[scorePoints.length - 1];
   return (
@@ -2721,9 +2788,10 @@ function InitialVsCurrentChart({ points }) {
     { label: "Dor", field: "painLevel", max: 10, suffix: "" },
     { label: "Estresse", field: "stressLevel", max: 10, suffix: "" },
     { label: "Sono", field: "sleepHours", max: 12, suffix: " h" }
-  ].map((metric) => {
-    const firstValue = Number(first[metric.field]) || 0;
-    const lastValue = Number(last[metric.field]) || 0;
+  ].filter((metric) => points.filter((item) => hasMetric(item, metric.field)).length >= 2).map((metric) => {
+    const measured = points.filter((item) => hasMetric(item, metric.field));
+    const firstValue = Number(measured[0][metric.field]);
+    const lastValue = Number(measured[measured.length - 1][metric.field]);
     return {
       ...metric,
       firstValue,
@@ -2839,8 +2907,10 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authError, setAuthError] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
 
-  const [activeTab, setActiveTab] = useState(TABS.INICIO);
+  const [activeTab, setActiveTab] = useState(() => tabFromAddress());
+  const backHandlerRef = useRef(null);
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
   const [isHeaderAlertsOpen, setIsHeaderAlertsOpen] = useState(false);
   const [clients, setClients] = useState([]);
@@ -2860,6 +2930,7 @@ export default function App() {
   const [servicePrice, setServicePrice] = useState("");
   const [isServiceSheetOpen, setIsServiceSheetOpen] = useState(false);
   const [noticeSummary, setNoticeSummary] = useState(null);
+  const [newNoticeRequested, setNewNoticeRequested] = useState(false);
   const [openServiceMenuId, setOpenServiceMenuId] = useState("");
   const [appointmentClient, setAppointmentClient] = useState("");
   const [isAppointmentClientListOpen, setIsAppointmentClientListOpen] = useState(false);
@@ -2877,6 +2948,11 @@ export default function App() {
   const [appointmentDate, setAppointmentDate] = useState("");
   const [appointmentTime, setAppointmentTime] = useState("");
   const [appointmentNotes, setAppointmentNotes] = useState("");
+  const [appointmentClientId, setAppointmentClientId] = useState("");
+  const [editingAppointmentId, setEditingAppointmentId] = useState("");
+  const [editingServiceId, setEditingServiceId] = useState("");
+  const [editingCheckpointId, setEditingCheckpointId] = useState("");
+  const checkpointStartRef = useRef("");
   const [isAppointmentModalOpen, setIsAppointmentModalOpen] = useState(false);
   const [agendaNotice, setAgendaNotice] = useState("");
   const [feedbackCopyId, setFeedbackCopyId] = useState("");
@@ -2940,6 +3016,7 @@ export default function App() {
   const [photoMessage, setPhotoMessage] = useState("");
   const [photoMessageTone, setPhotoMessageTone] = useState("success");
   const [anamneseMessage, setAnamneseMessage] = useState("");
+  const [pendingAnswers, setPendingAnswers] = useState(null);
   const [shareLinks, setShareLinks] = useState([]);
   const [shareNotice, setShareNotice] = useState(null);
   const [shareBusy, setShareBusy] = useState("");
@@ -2952,6 +3029,30 @@ export default function App() {
   const importingRequestsRef = useRef(new Set());
   const shareLinksRef = useRef([]);
   const shareBusyRef = useRef(false);
+
+  useEffect(() => {
+    const onBack = () => backHandlerRef.current?.();
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, []);
+
+  useEffect(() => {
+    if (tabFromAddress() !== activeTab) {
+      window.history.pushState(null, "", `#/${activeTab}`);
+    }
+  }, [activeTab]);
+
+  const unsavedRef = useRef(() => false);
+  useEffect(() => {
+    const onLeave = (event) => {
+      if (unsavedRef.current()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, []);
 
   const resetClientForm = () => {
     setClientName("");
@@ -3204,7 +3305,7 @@ export default function App() {
 
   const selectedClientLinks = useMemo(
     () => shareLinks
-      .filter((link) => link.clientId === selectedClientId)
+      .filter((link) => link.clientId === selectedClientId && link.status !== "desativado")
       .sort((first, second) => linkSortTime(second) - linkSortTime(first)),
     [shareLinks, selectedClientId]
   );
@@ -3318,7 +3419,7 @@ export default function App() {
 
   const firstContactLink = useMemo(
     () => shareLinks
-      .filter((link) => link.type === "primeiro")
+      .filter((link) => link.type === "primeiro" && link.status !== "desativado")
       .sort((first, second) => linkSortTime(second) - linkSortTime(first))[0] || null,
     [shareLinks]
   );
@@ -3355,7 +3456,7 @@ export default function App() {
     const summaryMap = new Map();
 
     appointments.forEach((appointment) => {
-      const nameKey = normalizeClientNameKey(appointment.client);
+      const nameKey = findClientForAppointment(clients, appointment)?.id;
       if (!nameKey) {
         return;
       }
@@ -3374,7 +3475,7 @@ export default function App() {
     });
 
     return summaryMap;
-  }, [appointments]);
+  }, [appointments, clients]);
 
   const visibleClients = useMemo(() => {
     const normalizedSearch = clientSearchTerm.trim().toLowerCase();
@@ -3399,9 +3500,9 @@ export default function App() {
       const firstName = String(first.name || "");
       const secondName = String(second.name || "");
       const firstLastAppointment =
-        lastAppointmentByClientName.get(normalizeClientNameKey(firstName))?.timestamp || 0;
+        lastAppointmentByClientName.get(first.id)?.timestamp || 0;
       const secondLastAppointment =
-        lastAppointmentByClientName.get(normalizeClientNameKey(secondName))?.timestamp || 0;
+        lastAppointmentByClientName.get(second.id)?.timestamp || 0;
       const firstHasAppointment = firstLastAppointment > 0;
       const secondHasAppointment = secondLastAppointment > 0;
 
@@ -3470,6 +3571,7 @@ export default function App() {
     );
 
     const unsubscribeAnamnese = onSnapshot(anamneseRef, (snapshot) => {
+      setPendingAnswers(snapshot.data()?.pendingAnswers || null);
       if (!snapshot.exists()) {
         const emptyRecord = buildEmptyAnamnese(selectedClient);
         setClientHasAnamnese(false);
@@ -3595,6 +3697,15 @@ export default function App() {
     if (!user || !selectedClient || shareBusyRef.current) {
       return;
     }
+    const previous = shareLinks.filter(
+      (link) => link.clientId === selectedClient.id &&
+        link.type === type &&
+        (link.moment || "") === moment &&
+        (link.status === "aberto" || link.status === "ativo")
+    );
+    if (previous.length && !window.confirm("Gerar um link novo? O link anterior, que ainda não foi respondido, deixa de funcionar.")) {
+      return;
+    }
     const scope = type === "anamnese"
       ? "anamnese"
       : type === "evolucao"
@@ -3623,6 +3734,7 @@ export default function App() {
         pendingEvolutionTokenRef.current = token;
         setComposerLinkReady(true);
       }
+      await revokeShareLinks(user.uid, previous).catch(console.error);
       publishShareNotice(scope, "Link novo gerado.");
     } catch (createError) {
       publishShareNotice(scope, createError.message || "Não foi possível gerar o link.", "error");
@@ -3679,6 +3791,21 @@ export default function App() {
     } finally {
       shareBusyRef.current = false;
       setShareBusy("");
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    setAuthError("");
+    setAuthNotice("");
+    if (!authEmail.trim()) {
+      setAuthError("Digite seu e-mail para receber o link de nova senha.");
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, authEmail.trim());
+      setAuthNotice("Se o e-mail estiver cadastrado, o link para criar uma nova senha chegará em instantes.");
+    } catch (error) {
+      setAuthError("Não foi possível enviar o e-mail. Confira o endereço e tente novamente.");
     }
   };
 
@@ -3851,7 +3978,25 @@ export default function App() {
     };
 
     if (editingClientId) {
-      await updateDoc(doc(db, "users", user.uid, "clients", editingClientId), payload);
+      const previous = clients.find((client) => client.id === editingClientId);
+      const batch = writeBatch(db);
+      batch.update(doc(db, "users", user.uid, "clients", editingClientId), payload);
+      if (previous && previous.name !== payload.name) {
+        appointments
+          .filter((appointment) => findClientForAppointment(clients, appointment)?.id === editingClientId)
+          .forEach((appointment) => {
+            batch.update(doc(db, "users", user.uid, "appointments", appointment.id), {
+              client: payload.name,
+              clientId: editingClientId
+            });
+          });
+        shareLinks
+          .filter((link) => link.clientId === editingClientId)
+          .forEach((link) => {
+            batch.update(doc(db, "users", user.uid, "shareLinks", link.id), { clientName: payload.name });
+          });
+      }
+      await batch.commit();
       setClientFormMessage("Cadastro da cliente atualizado.");
     } else {
       await addDoc(collection(db, "users", user.uid, "clients"), {
@@ -3887,6 +4032,9 @@ export default function App() {
   };
 
   const handleEditClient = (client) => {
+    if (selectedClientId && !confirmDiscard()) {
+      return;
+    }
     setClientName(client.name || "");
     setClientPhone(formatPhoneBr(client.phone || ""));
     setClientEmail(client.email || "");
@@ -3915,7 +4063,34 @@ export default function App() {
     setOpenClientMenuId((previous) => (previous === clientId ? "" : clientId));
   };
 
+  const hasUnsavedRecordChanges = () => {
+    const anamneseChanged = isEditingAnamnese && JSON.stringify(anamneseForm) !== JSON.stringify(anamneseSnapshot);
+    const sessionChanged = followupScreen === "create" && (
+      JSON.stringify(checkpointForm) !== checkpointStartRef.current ||
+      draftPhotos.length > 0 ||
+      photoDraftHasProgress(photoForm)
+    );
+    return anamneseChanged || sessionChanged;
+  };
+
+  unsavedRef.current = () => Boolean(selectedClientView) && hasUnsavedRecordChanges();
+
+  const confirmDiscard = () => !hasUnsavedRecordChanges() || window.confirm("Há informações não salvas. Sair e descartar?");
+
+  const closeSessionForm = () => {
+    if (!confirmDiscard()) {
+      return;
+    }
+    setIsPhotoComposerOpen(false);
+    setFollowupScreen("list");
+    setEditingCheckpointId("");
+  };
+
   const handleCloseClientView = () => {
+    if (!confirmDiscard()) {
+      return false;
+    }
+    setEditingCheckpointId("");
     setSelectedClientId("");
     setSelectedClientView(null);
     setAnamneseMessage("");
@@ -3925,6 +4100,28 @@ export default function App() {
     setIsRecordMenuOpen(false);
     setIsEvolutionComposerOpen(false);
     setIsParameterEditorOpen(false);
+    return true;
+  };
+
+  const resolvePendingAnswers = async (apply) => {
+    if (!user || !selectedClient || !pendingAnswers) {
+      return;
+    }
+    const patch = { pendingAnswers: deleteField(), updatedAt: serverTimestamp() };
+    if (apply) {
+      Object.assign(patch, pendingAnswers);
+      if (pendingAnswers.painAreas) {
+        const selections = pendingAnswers.painAreas.map((label) => getDefaultPainSelection(label)).filter(Boolean);
+        const current = normalizePainSelections(anamneseSnapshot.painSelections);
+        // Mantém o detalhe (lado, posição) das regiões que continuam marcadas.
+        patch.painSelections = selections.map((item) => current.find((entry) => entry.label === item.label) || item);
+        patch.painAreas = patch.painSelections.map((item) => item.label);
+      }
+    }
+    if (apply && !confirmDiscard()) {
+      return;
+    }
+    await updateDoc(doc(db, "users", user.uid, "anamneses", selectedClient.id), patch);
   };
 
   const handleStartEditAnamnese = () => {
@@ -3939,20 +4136,55 @@ export default function App() {
     }
   };
 
+  const openServiceEditor = (service) => {
+    setEditingServiceId(service.id);
+    setServiceTitle(service.title || "");
+    setServicePrice(String(service.price ?? ""));
+    setOpenServiceMenuId("");
+    setIsServiceSheetOpen(true);
+  };
+
+  const closeServiceForm = () => {
+    if (editingServiceId) {
+      setEditingServiceId("");
+      setServiceTitle("");
+      setServicePrice("");
+    }
+    setIsServiceSheetOpen(false);
+  };
+
   const handleAddService = async (event) => {
     event.preventDefault();
-    if (!serviceTitle.trim() || !user) {
+    const title = serviceTitle.trim();
+    if (!title || !user) {
+      return;
+    }
+    const price = Number(servicePrice || 0);
+    const editingId = editingServiceId;
+    setEditingServiceId("");
+    setServiceTitle("");
+    setServicePrice("");
+
+    if (!editingId) {
+      await addDoc(collection(db, "users", user.uid, "services"), {
+        title,
+        price,
+        createdAt: serverTimestamp()
+      });
       return;
     }
 
-    await addDoc(collection(db, "users", user.uid, "services"), {
-      title: serviceTitle.trim(),
-      price: Number(servicePrice || 0),
-      createdAt: serverTimestamp()
-    });
-
-    setServiceTitle("");
-    setServicePrice("");
+    const previous = services.find((service) => service.id === editingId);
+    const batch = writeBatch(db);
+    batch.update(doc(db, "users", user.uid, "services", editingId), { title, price });
+    if (previous && previous.title !== title) {
+      appointments
+        .filter((appointment) => appointment.service === previous.title)
+        .forEach((appointment) => {
+          batch.update(doc(db, "users", user.uid, "appointments", appointment.id), { service: title });
+        });
+    }
+    await batch.commit();
   };
 
   const normalizedAppointmentClientName = appointmentClient.trim().toLowerCase();
@@ -3987,12 +4219,10 @@ export default function App() {
       return Promise.resolve(false);
     }
 
-    const alreadySaved =
-      savedAppointmentClientNames.includes(normalizedName) ||
-      clients.some((client) => (client.name || "").trim().toLowerCase() === normalizedName);
-    if (alreadySaved) {
+    const existing = clients.find((client) => (client.name || "").trim().toLowerCase() === normalizedName);
+    if (existing) {
       setAppointmentClient(name);
-      return Promise.resolve(true);
+      return Promise.resolve(existing.id);
     }
 
     const pendingCreate = clientCreatePromisesRef.current.get(normalizedName);
@@ -4006,7 +4236,7 @@ export default function App() {
         previous.includes(normalizedName) ? previous : [...previous, normalizedName]
       );
       try {
-        await addDoc(collection(db, "users", user.uid, "clients"), {
+        const created = await addDoc(collection(db, "users", user.uid, "clients"), {
           name,
           phone: "",
           email: "",
@@ -4019,7 +4249,7 @@ export default function App() {
         setAppointmentClient(name);
         setAppointmentClientNotice("Cliente adicionada. Os outros dados podem ser preenchidos depois.");
         setIsAppointmentClientListOpen(false);
-        return true;
+        return created.id;
       } catch {
         setSavedAppointmentClientNames((previous) =>
           previous.filter((savedName) => savedName !== normalizedName)
@@ -4048,8 +4278,26 @@ export default function App() {
       rawServiceName.toLowerCase() === UNDETERMINED_SERVICE_LABEL.toLowerCase()
         ? UNDETERMINED_SERVICE_LABEL
         : rawServiceName;
-    const clientReady = await createAppointmentClient(clientName);
-    if (!clientReady) {
+    const picked = clients.find(
+      (client) => client.id === appointmentClientId && normalizeClientNameKey(client.name) === normalizeClientNameKey(clientName)
+    ) || clients.find((client) => normalizeClientNameKey(client.name) === normalizeClientNameKey(clientName));
+
+    if (!picked && !window.confirm(`Cadastrar "${clientName}" como nova cliente?`)) {
+      return;
+    }
+
+    const clash = appointmentTime && appointments.find(
+      (item) => item.id !== editingAppointmentId &&
+        item.status !== "recusado" &&
+        appointmentAgendaDate(item) === appointmentDate &&
+        item.time === appointmentTime
+    );
+    if (clash && !window.confirm(`Já existe um atendimento às ${appointmentTime} (${clash.client}). Salvar mesmo assim?`)) {
+      return;
+    }
+
+    const clientId = picked ? picked.id : await createAppointmentClient(clientName);
+    if (!clientId) {
       return;
     }
 
@@ -4058,15 +4306,40 @@ export default function App() {
       return;
     }
 
-    await addDoc(collection(db, "users", user.uid, "appointments"), {
-      client: clientName,
+    const fields = {
+      client: picked?.name || clientName,
+      clientId,
       service: serviceName,
       date: appointmentDate,
       time: appointmentTime,
-      notes: appointmentNotes.trim(),
-      createdAt: serverTimestamp()
-    });
+      notes: appointmentNotes.trim()
+    };
+    if (editingAppointmentId) {
+      const current = appointments.find((item) => item.id === editingAppointmentId);
+      // Em remarcação a agenda usa a data sugerida; editar a data passa a valer a nova.
+      if (current?.status === "remarcacao" && current.suggestedDate) {
+        fields.suggestedDate = appointmentDate;
+        fields.date = current.date;
+      }
+      await updateDoc(doc(db, "users", user.uid, "appointments", editingAppointmentId), fields);
+    } else {
+      await addDoc(collection(db, "users", user.uid, "appointments"), {
+        ...fields,
+        createdAt: serverTimestamp()
+      });
+    }
 
+    resetAppointmentForm();
+    setAgendaSelectedDate(appointmentDate);
+    setAgendaVisibleMonth(
+      new Date(parseIsoDate(appointmentDate).getFullYear(), parseIsoDate(appointmentDate).getMonth(), 1)
+    );
+    setIsAppointmentModalOpen(false);
+  };
+
+  const resetAppointmentForm = () => {
+    setEditingAppointmentId("");
+    setAppointmentClientId("");
     setAppointmentClient("");
     setAppointmentService("");
     setAppointmentDate("");
@@ -4076,11 +4349,20 @@ export default function App() {
     setAppointmentServiceNotice("");
     setIsAppointmentClientListOpen(false);
     setIsAppointmentServiceListOpen(false);
-    setAgendaSelectedDate(appointmentDate);
-    setAgendaVisibleMonth(
-      new Date(parseIsoDate(appointmentDate).getFullYear(), parseIsoDate(appointmentDate).getMonth(), 1)
-    );
-    setIsAppointmentModalOpen(false);
+  };
+
+  const openAppointmentEditor = (appointment) => {
+    setEditingAppointmentId(appointment.id);
+    setAppointmentClientId(findClientForAppointment(clients, appointment)?.id || "");
+    setAppointmentClient(appointment.client || "");
+    setAppointmentService(appointment.service || "");
+    setAppointmentDate(appointmentAgendaDate(appointment));
+    setAppointmentTime(appointment.time || "");
+    setAppointmentNotes(appointment.notes || "");
+    setAppointmentClientNotice("");
+    setAppointmentServiceNotice("");
+    setIsAppointmentClientListOpen(false);
+    setIsAppointmentModalOpen(true);
   };
 
   const createAppointmentService = (rawTitle) => {
@@ -4088,6 +4370,10 @@ export default function App() {
     const normalizedTitle = title.toLowerCase();
     if (!user || !title) {
       return Promise.resolve(false);
+    }
+
+    if (editingAppointmentId && appointments.find((item) => item.id === editingAppointmentId)?.service === title) {
+      return Promise.resolve(true);
     }
 
     if (normalizedTitle === UNDETERMINED_SERVICE_LABEL.toLowerCase()) {
@@ -4143,6 +4429,25 @@ export default function App() {
   const handleDeleteByCollection = async (collectionName, itemId) => {
     if (!user) {
       return;
+    }
+
+    let question = "Excluir este item? Não dá para desfazer.";
+    if (collectionName === "appointments") {
+      const item = appointments.find((entry) => entry.id === itemId);
+      question = `Excluir o atendimento de ${item?.client || "cliente"}${item?.date ? ` em ${formatDatePt(appointmentAgendaDate(item))}` : ""}? Não dá para desfazer.`;
+    } else if (collectionName === "clients") {
+      const item = clients.find((entry) => entry.id === itemId);
+      question = `Excluir ${item?.name || "a cliente"}? A ficha e as sessões deixam de aparecer e os links enviados param de funcionar. Não dá para desfazer.`;
+    } else if (collectionName === "services") {
+      const item = services.find((entry) => entry.id === itemId);
+      question = `Excluir o serviço ${item?.title || ""}? O preço dele deixa de aparecer nos atendimentos.`;
+    }
+    if (!window.confirm(question)) {
+      return;
+    }
+
+    if (collectionName === "clients") {
+      await revokeShareLinks(user.uid, shareLinks.filter((link) => link.clientId === itemId)).catch(console.error);
     }
 
     if (collectionName === "appointments") {
@@ -4541,6 +4846,9 @@ export default function App() {
     if (!user || !selectedClient || parameterBusy) {
       return;
     }
+    if (!window.confirm("Remover este parâmetro? As medidas já registradas nas sessões continuam guardadas.")) {
+      return;
+    }
     setParameterBusy(true);
     setParameterError("");
     try {
@@ -4574,24 +4882,39 @@ export default function App() {
       return;
     }
 
+    const hasContent = [checkpointForm.painLevel, checkpointForm.stressLevel, checkpointForm.sleepHours, checkpointForm.sessionType, checkpointForm.observations.trim()]
+      .some((value) => value !== "") || parsedParameters.readings.length > 0 || photosToSave.length > 0;
+    if (!hasContent) {
+      setCheckpointError("Preencha pelo menos um dado da sessão antes de registrar.");
+      return;
+    }
+
     setIsSavingCheckpoint(true);
     setCheckpointError("");
     try {
       const batch = writeBatch(db);
-      const checkpointRef = doc(
-        collection(db, "users", user.uid, "anamneses", selectedClient.id, "checkpoints")
-      );
-      batch.set(checkpointRef, {
+      const checkpointsRef = collection(db, "users", user.uid, "anamneses", selectedClient.id, "checkpoints");
+      const checkpointRef = editingCheckpointId ? doc(checkpointsRef, editingCheckpointId) : doc(checkpointsRef);
+      const data = {
         date: checkpointForm.date,
         sessionNumber: checkpointForm.sessionNumber.trim() || String(getNextSessionNumber(checkpoints)),
         sessionType: checkpointForm.sessionType,
-        painLevel: Number(checkpointForm.painLevel),
-        stressLevel: Number(checkpointForm.stressLevel || 0),
-        sleepHours: Number(checkpointForm.sleepHours || 0),
+        painLevel: checkpointForm.painLevel === "" ? null : Number(checkpointForm.painLevel),
+        stressLevel: checkpointForm.stressLevel === "" ? null : Number(checkpointForm.stressLevel),
+        sleepHours: checkpointForm.sleepHours === "" ? null : Number(checkpointForm.sleepHours),
         observations: checkpointForm.observations.trim(),
-        parameters: parsedParameters.readings,
-        createdAt: serverTimestamp()
-      });
+        parameters: parsedParameters.readings
+      };
+      if (editingCheckpointId) {
+        batch.update(checkpointRef, { ...data, updatedAt: serverTimestamp() });
+        photoAnalyses
+          .filter((photo) => photo.checkpointId === editingCheckpointId)
+          .forEach((photo) => {
+            batch.update(doc(db, "users", user.uid, "anamneses", selectedClient.id, "photoAnalyses", photo.id), { date: data.date });
+          });
+      } else {
+        batch.set(checkpointRef, { ...data, createdAt: serverTimestamp() });
+      }
       photosToSave.forEach((photo) => {
         const photoRef = doc(
           collection(db, "users", user.uid, "anamneses", selectedClient.id, "photoAnalyses")
@@ -4608,7 +4931,8 @@ export default function App() {
       }));
       setIsPhotoComposerOpen(false);
       setFollowupScreen("list");
-      setSelectedCheckpointId("");
+      setSelectedCheckpointId(editingCheckpointId);
+      setEditingCheckpointId("");
       showPhotoFeedback(
         photosToSave.length > 0
           ? "Acompanhamento registrado com as fotos vinculadas."
@@ -4625,6 +4949,11 @@ export default function App() {
 
   const handleDeleteCheckpoint = async (checkpointId) => {
     if (!user || !selectedClient) {
+      return;
+    }
+    const target = checkpoints.find((item) => item.id === checkpointId);
+    const what = target && isClientFeedback(target) ? "este feedback" : "esta sessão e as fotos dela";
+    if (!window.confirm(`Excluir ${what}? Não dá para desfazer.`)) {
       return;
     }
     const checkpoint = checkpoints.find((item) => item.id === checkpointId);
@@ -4745,6 +5074,9 @@ export default function App() {
     if (!user || !selectedClient) {
       return;
     }
+    if (!window.confirm("Excluir esta foto e as medições? Não dá para desfazer.")) {
+      return;
+    }
     await deleteDoc(
       doc(db, "users", user.uid, "anamneses", selectedClient.id, "photoAnalyses", analysisId)
     );
@@ -4851,6 +5183,9 @@ export default function App() {
   };
 
   const openAppointmentModal = () => {
+    if (editingAppointmentId) {
+      resetAppointmentForm();
+    }
     setAppointmentDate(selectedAgendaDate);
     setAppointmentClientNotice("");
     setAppointmentServiceNotice("");
@@ -4864,6 +5199,9 @@ export default function App() {
     setIsAppointmentClientListOpen(false);
     setIsAppointmentServiceListOpen(false);
     setAppointmentAwaitingClient(false);
+    if (editingAppointmentId) {
+      resetAppointmentForm();
+    }
   };
 
   const openBookingReview = (appointment) => {
@@ -5011,13 +5349,23 @@ export default function App() {
     }
   };
 
+  const handleDisableFirstContactLink = async () => {
+    if (!user || !window.confirm("Desativar o link de primeiro atendimento? Quem abrir o endereço atual não consegue mais pedir horário. Depois você pode gerar outro.")) {
+      return;
+    }
+    try {
+      await revokeShareLinks(user.uid, shareLinks.filter((link) => link.type === "primeiro" && link.status !== "desativado"));
+      setProfileMessage("Link desativado.");
+    } catch (error) {
+      setProfileError("Não foi possível desativar o link.");
+    }
+  };
+
   const handleCopyAppointmentFeedback = async (appointment) => {
     if (!user || feedbackCopyRef.current) {
       return;
     }
-    const client = clients.find(
-      (item) => normalizeClientNameKey(item.name) === normalizeClientNameKey(appointment.client)
-    );
+    const client = findClientForAppointment(clients, appointment);
     if (!client) {
       setAgendaNotice("Cadastre a cliente para copiar o link de feedback.");
       return;
@@ -5027,7 +5375,7 @@ export default function App() {
     setAgendaNotice("");
     try {
       const existing = shareLinks
-        .filter((link) => link.clientId === client.id && link.type === "acompanhamento" && link.moment === "feedback")
+        .filter((link) => link.clientId === client.id && link.type === "acompanhamento" && link.moment === "feedback" && link.status !== "desativado")
         .sort((first, second) => linkSortTime(second) - linkSortTime(first))[0];
       const token = existing?.id || await createShareLink({
         uid: user.uid,
@@ -5065,9 +5413,9 @@ export default function App() {
           updatedAt: serverTimestamp()
         });
       }
-      return;
+      return existing.id;
     }
-    await addDoc(collection(db, "users", user.uid, "clients"), {
+    const created = await addDoc(collection(db, "users", user.uid, "clients"), {
       name: trimmed,
       phone: phone || "",
       email: "",
@@ -5077,6 +5425,7 @@ export default function App() {
       updatedAt: serverTimestamp(),
       createdAt: serverTimestamp()
     });
+    return created.id;
   };
 
   const decideBooking = async (action) => {
@@ -5123,7 +5472,10 @@ export default function App() {
         });
       }
       if (action === "aprovado") {
-        await ensureBookingClient(appointment.client, appointment.clientPhone).catch(() => {});
+        const clientId = await ensureBookingClient(appointment.client, appointment.clientPhone).catch(() => "");
+        if (clientId) {
+          await updateDoc(doc(db, "users", user.uid, "appointments", appointment.id), { clientId }).catch(() => {});
+        }
       }
       const message = action === "aprovado"
         ? approvalMessage({
@@ -5200,18 +5552,38 @@ export default function App() {
   const dayPeriod = new Date().getHours();
   const greetingLabel = dayPeriod < 12 ? "Bom dia" : dayPeriod < 18 ? "Boa tarde" : "Boa noite";
   const userInitials = nameInitials(currentUserDisplayName) || "?";
-  const handleStartNewSession = () => {
+  const openSessionForm = (form, checkpointId = "") => {
     setSelectedClientView(CLIENT_VIEWS.FOLLOWUP);
     setIsRecordMenuOpen(false);
-    setCheckpointForm({
-      ...buildEmptyCheckpoint(),
-      sessionNumber: String(getNextSessionNumber(checkpoints))
-    });
+    setEditingCheckpointId(checkpointId);
+    setCheckpointError("");
+    checkpointStartRef.current = JSON.stringify(form);
+    setCheckpointForm(form);
     setDraftPhotos([]);
     setPhotoForm(buildEmptyPhotoAnalysis());
     setPhotoMessage("");
     setIsPhotoComposerOpen(false);
     setFollowupScreen("create");
+  };
+  const handleStartNewSession = () => {
+    openSessionForm({
+      ...buildEmptyCheckpoint(),
+      sessionNumber: String(getNextSessionNumber(checkpoints))
+    });
+  };
+  const handleEditSession = (checkpoint) => {
+    openSessionForm({
+      date: checkpoint.date || getTodayISODate(),
+      sessionNumber: String(checkpoint.sessionNumber || ""),
+      sessionType: checkpoint.sessionType || "",
+      painLevel: String(checkpoint.painLevel ?? ""),
+      stressLevel: String(checkpoint.stressLevel ?? ""),
+      sleepHours: String(checkpoint.sleepHours ?? ""),
+      observations: checkpoint.observations || "",
+      parameterValues: Object.fromEntries(
+        normalizeReadings(checkpoint.parameters).map((item) => [item.id, String(item.value).replace(".", ",")])
+      )
+    }, checkpoint.id);
   };
   const topbarMobileSubtitle =
     activeTab === TABS.CLIENTES
@@ -5230,6 +5602,7 @@ export default function App() {
   const servicePriceByTitle = new Map(services.map((service) => [service.title, Number(service.price || 0)]));
   const todayActive = todayAppointments.filter((appointment) => appointment.status !== "recusado");
   const todayTotal = todayActive.reduce((sum, appointment) => sum + (servicePriceByTitle.get(appointment.service) || 0), 0);
+  const todayUnpriced = todayActive.filter((appointment) => !servicePriceByTitle.get(appointment.service)).length;
   const nowTime = `${String(new Date().getHours()).padStart(2, "0")}:${String(new Date().getMinutes()).padStart(2, "0")}`;
   const nextToday = sortAppointments(todayActive).find((appointment) => appointment.time && appointment.time >= nowTime) || null;
   const weekStart = parseIsoDate(todayIsoDate);
@@ -5324,6 +5697,33 @@ export default function App() {
             ? "Avisos"
             : "Início";
 
+  // Voltar (Android ou navegador) fecha primeiro a janela aberta; sem janela, troca de aba.
+  backHandlerRef.current = () => {
+    const stay = () => window.history.pushState(null, "", `#/${activeTab}`);
+    if (isAppointmentModalOpen) {
+      closeAppointmentModal();
+      stay();
+    } else if (isProfileModalOpen) {
+      handleCloseProfileModal();
+      stay();
+    } else if (isAgendaOffOpen) {
+      closeAgendaOff();
+      stay();
+    } else if (bookingReview) {
+      closeBookingReview();
+      stay();
+    } else if (selectedClientView) {
+      if (followupScreen === "create") {
+        closeSessionForm();
+      } else {
+        handleCloseClientView();
+      }
+      stay();
+    } else {
+      setActiveTab(tabFromAddress());
+    }
+  };
+
   if (isLoadingAuth) {
     return <main className="page loading">Carregando...</main>;
   }
@@ -5409,6 +5809,12 @@ export default function App() {
               </label>
 
               {authError ? <p className="error-text">{authError}</p> : null}
+              {authNotice ? <p className="success-text">{authNotice}</p> : null}
+              {authMode === "login" ? (
+                <button type="button" className="link-btn" onClick={handlePasswordReset}>
+                  Esqueci minha senha
+                </button>
+              ) : null}
 
               <button className="primary-btn" type="submit">
                 {authMode === "login" ? "Entrar" : "Criar conta"}
@@ -5709,7 +6115,8 @@ export default function App() {
             <small>
               {todayActive.length === 0
                 ? "Nenhum atendimento marcado"
-                : `Soma dos ${todayActive.length} atendimento${todayActive.length > 1 ? "s" : ""} de hoje`}
+                : todayActive.length === 1 ? "Do único atendimento de hoje" : `Soma dos ${todayActive.length} atendimentos de hoje`}
+              {todayUnpriced ? ` · ${todayUnpriced} sem preço definido, fora da soma` : ""}
             </small>
           </article>
 
@@ -5727,19 +6134,36 @@ export default function App() {
               </span>
               Nova cliente
             </button>
-            <button type="button" onClick={() => setActiveTab(TABS.SERVICOS)}>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab(TABS.SERVICOS);
+                closeServiceForm();
+                setIsServiceSheetOpen(true);
+              }}
+            >
               <span className="home-shortcut-icon" aria-hidden="true">
                 <NavIcon tab={TABS.SERVICOS} />
               </span>
               Novo serviço
             </button>
-            <button type="button" onClick={() => setActiveTab(TABS.AVISOS)}>
+            <button
+              type="button"
+              onClick={() => {
+                setNewNoticeRequested(true);
+                setActiveTab(TABS.AVISOS);
+              }}
+            >
               <span className="home-shortcut-icon" aria-hidden="true">
                 <NavIcon tab={TABS.AVISOS} />
               </span>
               Nova lista de avisos
             </button>
           </article>
+
+          <button className="secondary-btn home-mobile-link" type="button" onClick={handleFirstContactLink} disabled={firstContactBusy}>
+            {firstContactBusy ? "Gerando link..." : firstContactLink ? "Copiar link de primeiro atendimento" : "Gerar link de primeiro atendimento"}
+          </button>
 
           <button className="primary-btn home-mobile-cta" type="button" onClick={openAppointmentModal}>
             Novo atendimento
@@ -5834,14 +6258,14 @@ export default function App() {
             <div className="agenda-day-board">
               <div className="agenda-timeline card" aria-label="Horários do dia">
                 <div className="agenda-hours" aria-hidden="true">
-                  {Array.from({ length: 12 }, (_, index) => (
+                  {Array.from({ length: 16 }, (_, index) => (
                     <span key={index} style={agendaHourStyle(index)}>
-                      {String(8 + index).padStart(2, "0")}:00
+                      {String(AGENDA_DAY_START / 60 + index).padStart(2, "0")}:00
                     </span>
                   ))}
                 </div>
                 <div className="agenda-canvas">
-                  {Array.from({ length: 12 }, (_, index) => (
+                  {Array.from({ length: 16 }, (_, index) => (
                     <span key={`line-${index}`} className="agenda-hour-line" style={agendaHourStyle(index)} />
                   ))}
                   {dayClosureBlocks.map((block) => (
@@ -5920,9 +6344,7 @@ export default function App() {
                     <p>
                       {formatPhoneBr(
                         selectedDayAppointment.clientPhone ||
-                          clients.find(
-                            (client) => normalizeClientNameKey(client.name) === normalizeClientNameKey(selectedDayAppointment.client)
-                          )?.phone
+                          findClientForAppointment(clients, selectedDayAppointment)?.phone
                       ) || "Telefone não informado"}
                     </p>
                     </div>
@@ -5936,9 +6358,7 @@ export default function App() {
                         type="button"
                         className="primary-btn"
                         onClick={() => {
-                          const client = clients.find(
-                            (item) => normalizeClientNameKey(item.name) === normalizeClientNameKey(selectedDayAppointment.client)
-                          );
+                          const client = findClientForAppointment(clients, selectedDayAppointment);
                           if (!client) {
                             setAgendaNotice("Cadastre a cliente para abrir o prontuário.");
                             return;
@@ -5959,6 +6379,13 @@ export default function App() {
                       {feedbackCopyId === selectedDayAppointment.id ? "Copiando..." : "Copiar link de feedback"}
                     </button>
                     </div>
+                    <button
+                      type="button"
+                      className="agenda-detail-edit"
+                      onClick={() => openAppointmentEditor(selectedDayAppointment)}
+                    >
+                      Editar ou remarcar
+                    </button>
                     <button
                       type="button"
                       className="agenda-detail-delete"
@@ -6119,6 +6546,9 @@ export default function App() {
                         >
                           {feedbackCopyId === appointment.id ? "Copiando..." : "Copiar feedback"}
                         </button>
+                        <button type="button" className="link-btn" onClick={() => openAppointmentEditor(appointment)}>
+                          Editar
+                        </button>
                         <button
                           type="button"
                           className="link-btn is-danger"
@@ -6262,12 +6692,12 @@ export default function App() {
             className="app-modal appointment-composer"
             role="dialog"
             aria-modal="true"
-            aria-label="Novo atendimento"
+            aria-label={editingAppointmentId ? "Editar atendimento" : "Novo atendimento"}
             onClick={(event) => event.stopPropagation()}
           >
             <header className="app-modal-header">
               <div>
-                <h2>Novo atendimento</h2>
+                <h2>{editingAppointmentId ? "Editar atendimento" : "Novo atendimento"}</h2>
                 <p>{formatAgendaDayLabel(appointmentDate || selectedAgendaDate)}</p>
                 {isDayClosed(agendaClosures, appointmentDate || selectedAgendaDate) ? (
                   <p className="modal-notice">Este dia está fora da agenda para a cliente. Você ainda pode inserir o atendimento.</p>
@@ -6291,6 +6721,7 @@ export default function App() {
                         value={appointmentClient}
                         onChange={(event) => {
                           setAppointmentClient(event.target.value);
+                          setAppointmentClientId("");
                           setAppointmentClientNotice("");
                           setIsAppointmentClientListOpen(true);
                         }}
@@ -6315,6 +6746,7 @@ export default function App() {
                                     onMouseDown={(event) => event.preventDefault()}
                                     onClick={() => {
                                       setAppointmentClient(client.name || "");
+                                      setAppointmentClientId(client.id);
                                       setAppointmentClientNotice("");
                                       setIsAppointmentClientListOpen(false);
                                     }}
@@ -6367,6 +6799,9 @@ export default function App() {
                         </option>
                       ))}
                     <option value={UNDETERMINED_SERVICE_LABEL}>{UNDETERMINED_SERVICE_LABEL}</option>
+                    {appointmentService && appointmentService !== UNDETERMINED_SERVICE_LABEL && !services.some((service) => service.title === appointmentService) ? (
+                      <option value={appointmentService}>{appointmentService}</option>
+                    ) : null}
                   </select>
                   {appointmentServiceNotice ? <p className="muted-text">{appointmentServiceNotice}</p> : null}
                 </label>
@@ -6655,7 +7090,7 @@ export default function App() {
                   <span />
                 </li>
                 {visibleClients.map((client) => {
-                  const lastAppointmentInfo = lastAppointmentByClientName.get(normalizeClientNameKey(client.name));
+                  const lastAppointmentInfo = lastAppointmentByClientName.get(client.id);
                   const lastAppointmentDate = lastAppointmentInfo?.date || "";
 
                   return (
@@ -6772,10 +7207,10 @@ export default function App() {
                         {selectedClient.phone ? <span>{formatPhoneBr(selectedClient.phone)}</span> : null}
                         {selectedClient.email ? <span>{selectedClient.email}</span> : null}
                         {selectedClient.birthDate ? <span>Nascimento {formatDatePt(selectedClient.birthDate)}</span> : null}
-                        {lastAppointmentByClientName.get(normalizeClientNameKey(selectedClient.name))?.date ? (
+                        {lastAppointmentByClientName.get(selectedClient.id)?.date ? (
                           <span>
                             Último atendimento{" "}
-                            {formatDatePt(lastAppointmentByClientName.get(normalizeClientNameKey(selectedClient.name)).date)}
+                            {formatDatePt(lastAppointmentByClientName.get(selectedClient.id).date)}
                           </span>
                         ) : null}
                       </p>
@@ -6913,10 +7348,9 @@ export default function App() {
                             <button
                               type="button"
                               className="record-menu-hint"
-                              disabled={!phoneKey(selectedClient.phone)}
-                              onClick={openEvolutionComposer}
+                              onClick={() => (phoneKey(selectedClient.phone) ? openEvolutionComposer() : handleEditClient(selectedClient))}
                             >
-                              {!phoneKey(selectedClient.phone) ? "Sem telefone" : evolutionLink ? "Editar" : "Preparar"}
+                              {!phoneKey(selectedClient.phone) ? "Adicionar telefone" : evolutionLink ? "Editar" : "Preparar"}
                             </button>
                           </span>
                         </div>
@@ -6983,6 +7417,28 @@ export default function App() {
                 <div className="client-modal-content">
               {isAnamneseViewOpen ? (
                 <section className="anamnese-panel">
+                  {pendingAnswers ? (
+                    <div className="pending-answers" role="status">
+                      <strong>A cliente enviou respostas diferentes das que estão na ficha</strong>
+                      <ul>
+                        {Object.entries(pendingAnswers).map(([field, value]) => (
+                          <li key={field}>
+                            <span>{ANSWER_LABELS[field] || field}</span>
+                            <span>Ficha: {describeAnswer(field, anamneseSnapshot[field])}</span>
+                            <span>Cliente: <b>{describeAnswer(field, value)}</b></span>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="pending-answers-actions">
+                        <button type="button" className="primary-btn" onClick={() => resolvePendingAnswers(true)}>
+                          Usar respostas da cliente
+                        </button>
+                        <button type="button" className="secondary-btn" onClick={() => resolvePendingAnswers(false)}>
+                          Manter a ficha como está
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                   <form className="anamnese-layout" onSubmit={handleSaveAnamnese}>
                 <PainMapSelector
                   painSelections={anamneseForm.painSelections}
@@ -7490,8 +7946,8 @@ export default function App() {
                                         {!feedback && photoCount > 0 ? <span>{photoCount} foto{photoCount === 1 ? "" : "s"}</span> : null}
                                       </span>
                                       <span className="followup-session-chips">
-                                        <span>Dor {checkpoint.painLevel ?? 0}</span>
-                                        <span>Estresse {checkpoint.stressLevel ?? 0}</span>
+                                        <span>Dor {checkpoint.painLevel ?? "—"}</span>
+                                        <span>Estresse {checkpoint.stressLevel ?? "—"}</span>
                                         <span>Sono {formatSleepChip(checkpoint.sleepHours, feedback)}</span>
                                       </span>
                                     </span>
@@ -7523,6 +7979,7 @@ export default function App() {
                       <SessionDetail
                         checkpoint={activeFollowup}
                         photos={activeFollowup ? photosByCheckpoint.grouped.get(activeFollowup.id) || [] : []}
+                        onEdit={handleEditSession}
                         onDelete={async (checkpointId) => {
                           await handleDeleteCheckpoint(checkpointId);
                           setSelectedCheckpointId("");
@@ -7534,30 +7991,22 @@ export default function App() {
                   <div
                     className="client-modal-backdrop app-modal-backdrop session-modal-backdrop"
                     onPointerDown={(event) => {
-                      if (event.target === event.currentTarget) {
-                        setIsPhotoComposerOpen(false);
-                        setFollowupScreen("list");
-                      }
+                      if (event.target === event.currentTarget) closeSessionForm();
                     }}
                   >
                   <section
                     className="session-modal"
                     role="dialog"
                     aria-modal="true"
-                    aria-label="Nova sessão"
+                    aria-label={editingCheckpointId ? "Editar sessão" : "Nova sessão"}
                     onClick={(event) => event.stopPropagation()}
                   >
                   <header className="profile-modal-header">
                     <div>
-                      <h4>Nova sessão</h4>
+                      <h4>{editingCheckpointId ? "Editar sessão" : "Nova sessão"}</h4>
                       <p>{selectedClient.name} · Sessão {checkpointForm.sessionNumber || getNextSessionNumber(checkpoints)}</p>
                     </div>
-                    <ModalClose
-                      onClick={() => {
-                        setIsPhotoComposerOpen(false);
-                        setFollowupScreen("list");
-                      }}
-                    />
+                    <ModalClose onClick={closeSessionForm} />
                   </header>
                   <form
                     id="followup-checkpoint-form"
@@ -7940,7 +8389,7 @@ export default function App() {
       ) : null}
 
       {activeTab === TABS.AVISOS ? (
-        <NotificationLists uid={user.uid} clients={clients} shareLinks={shareLinks} clinicName={currentClinicName} onSummaryChange={setNoticeSummary} />
+        <NotificationLists uid={user.uid} clients={clients} shareLinks={shareLinks} clinicName={currentClinicName} onSummaryChange={setNoticeSummary} startNew={newNoticeRequested} onStartNewHandled={() => setNewNoticeRequested(false)} />
       ) : null}
 
       {activeTab === TABS.SERVICOS ? (
@@ -7955,7 +8404,10 @@ export default function App() {
                 type="button"
                 className="primary-btn services-add-btn"
                 aria-label="Novo serviço"
-                onClick={() => setIsServiceSheetOpen(true)}
+                onClick={() => {
+                  closeServiceForm();
+                  setIsServiceSheetOpen(true);
+                }}
               >
                 <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 5v14M5 12h14" />
@@ -7995,6 +8447,13 @@ export default function App() {
                         <span className="row-actions">
                           <button
                             type="button"
+                            className="link-btn services-edit-btn"
+                            onClick={() => openServiceEditor(service)}
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
                             className="icon-btn is-danger services-delete-btn"
                             aria-label={`Excluir ${service.title}`}
                             onClick={() => handleDeleteByCollection("services", service.id)}
@@ -8019,6 +8478,9 @@ export default function App() {
                             </button>
                             {openServiceMenuId === service.id ? (
                               <span className="row-menu-dropdown">
+                                <button type="button" onClick={() => openServiceEditor(service)}>
+                                  Editar serviço
+                                </button>
                                 <button
                                   type="button"
                                   className="is-danger"
@@ -8045,7 +8507,7 @@ export default function App() {
               className="services-sheet-backdrop"
               aria-label="Fechar"
               tabIndex={-1}
-              onClick={() => setIsServiceSheetOpen(false)}
+              onClick={closeServiceForm}
             />
             <form
               className="card services-form"
@@ -8056,10 +8518,10 @@ export default function App() {
             >
               <div className="services-form-header">
                 <div>
-                  <h2>Adicionar serviço</h2>
+                  <h2>{editingServiceId ? "Editar serviço" : "Adicionar serviço"}</h2>
                   <p>Aparece na lista ao marcar um atendimento.</p>
                 </div>
-                <ModalClose onClick={() => setIsServiceSheetOpen(false)} />
+                <ModalClose onClick={closeServiceForm} />
               </div>
               <label>
                 Nome do serviço
@@ -8085,8 +8547,13 @@ export default function App() {
                 </span>
               </label>
               <button className="primary-btn" type="submit">
-                Adicionar serviço
+                {editingServiceId ? "Salvar serviço" : "Adicionar serviço"}
               </button>
+              {editingServiceId ? (
+                <button className="secondary-btn" type="button" onClick={closeServiceForm}>
+                  Cancelar edição
+                </button>
+              ) : null}
             </form>
             </div>
           </div>
@@ -8241,8 +8708,13 @@ export default function App() {
               </div>
               <footer className="account-footer">
                 <button type="button" className="account-delete" onClick={handleDeleteProfile} disabled={!userProfile}>
-                  Excluir minha conta
+                  Excluir dados do perfil
                 </button>
+                {firstContactLink ? (
+                  <button type="button" className="link-btn is-danger" onClick={handleDisableFirstContactLink}>
+                    Desativar link de primeiro atendimento
+                  </button>
+                ) : null}
                 <div className="account-footer-actions">
                   <button type="button" className="secondary-btn" onClick={handleCloseProfileModal}>
                     Cancelar

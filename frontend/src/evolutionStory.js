@@ -25,7 +25,19 @@ function clamp(value, max) {
   return Math.min(max, Math.max(0, Number(value) || 0));
 }
 
+export function hasMetric(item, field) {
+  const value = item?.[field];
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
+}
+
+function metric(item, field, max) {
+  return hasMetric(item, field) ? clamp(item[field], max) : null;
+}
+
 export function wellnessScore(item) {
+  if (!["painLevel", "stressLevel", "sleepHours"].every((field) => hasMetric(item, field))) {
+    return null;
+  }
   const pain = clamp(item?.painLevel, 10);
   const stress = clamp(item?.stressLevel, 10);
   const sleep = clamp(item?.sleepHours, 10);
@@ -44,13 +56,16 @@ export function evolutionSeries(checkpoints) {
     points,
     labels: points.map((item) => formatDatePt(item.date)),
     wellness: points.map((item) => wellnessScore(item)),
-    pain: points.map((item) => clamp(item.painLevel, 10)),
-    stress: points.map((item) => clamp(item.stressLevel, 10)),
-    sleep: points.map((item) => clamp(item.sleepHours, 12))
+    pain: points.map((item) => metric(item, "painLevel", 10)),
+    stress: points.map((item) => metric(item, "stressLevel", 10)),
+    sleep: points.map((item) => metric(item, "sleepHours", 12))
   };
 }
 
 export function formatMetric(value) {
+  if (value === null || value === undefined) {
+    return "—";
+  }
   const numeric = Number(value) || 0;
   return Number.isInteger(numeric) ? String(numeric) : numeric.toFixed(1);
 }
@@ -232,7 +247,13 @@ function selectedCharts(series, include) {
   }
   return items
     .filter(([key]) => include?.[key])
-    .map(([, title, values, max]) => ({ title, values, labels: series.labels, max }));
+    .map(([, title, values, max]) => ({
+      title,
+      max,
+      values: values.filter((value) => value !== null),
+      labels: series.labels.filter((_, index) => values[index] !== null)
+    }))
+    .filter((chart) => chart.values.length >= 2);
 }
 
 export function clinicHandle(value) {

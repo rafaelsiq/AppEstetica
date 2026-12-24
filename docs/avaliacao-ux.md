@@ -80,6 +80,27 @@ Visual consistente e bom. O portal da cliente é o ponto mais forte. A intuitivi
 20. Textos: "Libere em as configurações" e "Soma dos 1 atendimento". [visto]
 21. "Previsto para hoje R$ 0,00" com "Serviço indeterminado" ou "Primeiro atendimento", sem explicar. [visto]
 
+## Situação das correções (24/12/2026)
+
+As tabelas e a lista acima descrevem o app **antes** das correções.
+
+**Corrigidos (itens):** 1, 2, 3, 4, 5, 6, 10, 11, 14, 15, 16, 17, 18, 20 e 21. Também: recuperar senha, convite de instalar sobre as perguntas de feedback e página de evolução mais larga que a tela.
+
+**Corrigidos em parte**
+- 8: a visão Dia vai das 7h às 22h e há aviso quando dois atendimentos têm o mesmo horário. Sem duração, por decisão.
+- 9: o resumo do atendimento fica acima da linha do tempo, sem cobri-la.
+- 12: o botão agora se chama "Excluir dados do perfil", que é o que ele faz. Excluir a conta inteira continua não existindo.
+- 13: o aviso mostra quantas clientes têm link. Não dá para saber quantas permitiram notificações.
+
+**Não corrigidos**
+- 7: aprovar pedido continua sem pedir horário, para manter a seleção como é hoje. O horário pode ser definido em "Editar".
+- 19: o mapa de dores precisa de uma imagem nova. A atual tem um texto sobreposto no centro; vale conferir a licença.
+- Pergunta de gestação para todas as pessoas e períodos de hoje que já passaram.
+
+**Limites conhecidos**
+- Sessões antigas salvas com zero continuam com zero; não dá para saber se foi preenchido.
+- Editar um atendimento não avisa a cliente pelo WhatsApp.
+
 ## Sobre o protótipo
 
 21 telas: início, agenda, novo atendimento, pedido, bloqueio, clientes, nova cliente, resumo, ficha, sessão, evolução, links, avisos, novo aviso, mais, serviços, quatro telas da cliente e o início no computador. Os dados são fictícios.

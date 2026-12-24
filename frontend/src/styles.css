@@ -5703,7 +5703,7 @@ h5 {
 .agenda-hours,
 .agenda-canvas {
   position: relative;
-  height: calc(11 * var(--agenda-hour));
+  height: calc(15 * var(--agenda-hour));
 }
 
 .agenda-hours span {
@@ -12281,3 +12281,52 @@ input[type="radio"] {
   font: 800 15px Manrope, system-ui, sans-serif;
   cursor: pointer;
 }
+
+/* ---------- Correções de usabilidade ---------- */
+.pending-answers {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid #b8946a;
+  border-radius: 14px;
+  background: #fbf6ee;
+}
+.pending-answers ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.pending-answers li { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
+.pending-answers li > span:first-child { flex-basis: 100%; font-weight: 700; }
+.pending-answers-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.agenda-detail-edit {
+  border: 0;
+  background: none;
+  padding: 6px 0;
+  color: #1f4d43;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.home-mobile-link { display: none; }
+@media (max-width: 899px) {
+  .home-mobile-link { display: block; width: 100%; min-height: 46px; }
+  /* O resumo do atendimento escolhido fica acima da linha do tempo, sem cobrir horários. */
+  .agenda-page.is-day .agenda-day-board { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+  .agenda-page.is-day .agenda-timeline { width: 100%; }
+  .agenda-page.is-day .agenda-day-detail { position: static; order: -1; }
+  .record-backdrop .client-modal-header.record-header {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "back" "identity" "actions";
+  }
+  .record-header .client-modal-header-actions { grid-area: actions; width: 100%; justify-content: flex-start; }
+  .record-header .record-menu-trigger { width: auto; padding: 0 12px; gap: 6px; }
+  .record-header .record-menu-trigger::after { content: "Links"; font-size: 12px; font-weight: 700; }
+  .record-header .client-modal-header-actions { flex-wrap: wrap; }
+  .record-header .record-action-label { display: inline; font-size: 12px; }
+  .record-header .record-action,
+  .record-header .record-action-icon { width: auto; padding: 0 12px; gap: 6px; }
+  .record-header .record-action-icon::after { content: "PDF"; font-size: 12px; }
+  .record-backdrop .client-modal-tabs { gap: 14px; padding: 0 16px; overflow-x: auto; }
+}
+.evolution-page, .evolution-shell { max-width: 100%; min-width: 0; }
+.evolution-body, .evolution-charts { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+/* A página da evolução não tem margem interna: a margem negativa antiga estourava a tela. */
+.evolution-page .evolution-shell .evolution-hero { margin: 0; }

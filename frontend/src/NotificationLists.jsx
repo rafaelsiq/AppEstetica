@@ -113,14 +113,21 @@ function readySchedule(form) {
   return { ...form, weekdays: [], monthDay: 0 };
 }
 
-function recipientCount(form, clients) {
+function recipients(form, clients) {
   if (form.audience === "only") {
-    return clients.filter((client) => (form.clientIds || []).includes(client.id)).length;
+    return clients.filter((client) => (form.clientIds || []).includes(client.id));
   }
   if (form.audience === "except") {
-    return clients.filter((client) => !(form.clientIds || []).includes(client.id)).length;
+    return clients.filter((client) => !(form.clientIds || []).includes(client.id));
   }
-  return clients.length;
+  return clients;
+}
+
+// Só quem recebeu um link consegue ativar as notificações.
+function recipientSummary(form, clients, shareLinks) {
+  const selected = recipients(form, clients);
+  const linked = selected.filter((client) => shareLinks.some((link) => link.clientId === client.id)).length;
+  return `${selected.length} cliente${selected.length === 1 ? "" : "s"} na lista · ${linked} com link enviado. Só recebe quem abriu o link e permitiu notificações.`;
 }
 
 function todayIso() {
@@ -157,7 +164,7 @@ function readImage(file) {
   });
 }
 
-export default function NotificationLists({ uid, clients, shareLinks, clinicName = "Clínica Estética", onSummaryChange }) {
+export default function NotificationLists({ uid, clients, shareLinks, clinicName = "Clínica Estética", onSummaryChange, startNew = false, onStartNewHandled }) {
   const [lists, setLists] = useState([]);
 
   useEffect(() => {
@@ -403,7 +410,20 @@ export default function NotificationLists({ uid, clients, shareLinks, clinicName
     }
   };
 
+  useEffect(() => {
+    if (!startNew) {
+      return;
+    }
+    setError("");
+    setScheduleOpen(false);
+    setForm(emptyNotificationList(todayIso()));
+    onStartNewHandled?.();
+  }, [startNew, onStartNewHandled]);
+
   const remove = async (list) => {
+    if (!window.confirm(`Excluir a lista "${list.name}"? Não dá para desfazer.`)) {
+      return;
+    }
     setBusy(true);
     try {
       await removeNotificationList(uid, list);
@@ -610,7 +630,7 @@ export default function NotificationLists({ uid, clients, shareLinks, clinicName
                   ))}
                 </div>
               ) : null}
-              <p className="notice-count">{recipientCount(form, clients) === 1 ? "1 cliente recebe" : `${recipientCount(form, clients)} clientes recebem`}</p>
+              <p className="notice-count">{recipientSummary(form, clients, shareLinks)}</p>
               </div>
               <aside className="notice-preview" aria-label="Prévia">
                 <p className="notice-preview-kicker">Prévia</p>

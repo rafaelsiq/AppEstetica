@@ -60,7 +60,7 @@ export default function ClinicPushBanner({ uid }) {
   const blocked = permission === "denied";
   const where = isNativeApp
     ? "Configurações do celular > Apps > Minha Clínica > Notificações"
-    : "as configurações do site no navegador";
+    : "configurações do site, no navegador";
 
   return (
     <section className="push-banner" role="status">
@@ -75,7 +75,7 @@ export default function ClinicPushBanner({ uid }) {
         <strong>{blocked ? "Notificações bloqueadas" : "Notificações desativadas"}</strong>
         <p>
           {blocked
-            ? `Você não vai saber na hora quando uma cliente pedir um horário. Libere em ${where}.`
+            ? `Você não vai saber na hora quando uma cliente pedir um horário. Libere as notificações em: ${where}.`
             : "Ative para receber neste aparelho os novos pedidos de agendamento das clientes."}
         </p>
       </div>

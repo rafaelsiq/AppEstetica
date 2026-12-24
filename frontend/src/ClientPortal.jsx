@@ -154,7 +154,12 @@ function SimpleLineChart({ title, values, labels, max, wide = false, secondary =
       : padX + (index * (width - padX * 2)) / (count - 1)
   );
   const getY = (value) => padTop + (1 - Math.min(Math.max(value, 0), maxValue) / maxValue) * (height - padTop - padBottom);
-  const line = (points) => points.map((value, index) => `${index === 0 ? "M" : "L"} ${getX(index)} ${getY(value)}`).join(" ");
+  // Sessões sem este dado ficam fora da linha, em vez de contar como zero.
+  const line = (points) => points
+    .map((value, index) => (value === null ? null : { value, index }))
+    .filter(Boolean)
+    .map((point, order) => `${order === 0 ? "M" : "L"} ${getX(point.index)} ${getY(point.value)}`)
+    .join(" ");
   const path = line(seriesValues);
   const extraPath = extra.length ? line(extra) : "";
   const labelIndexes = seriesValues.length <= 3
@@ -176,10 +181,10 @@ function SimpleLineChart({ title, values, labels, max, wide = false, secondary =
       <svg viewBox={`0 0 ${width} ${height}`} className="chart-svg" role="img" aria-label={title}>
         {extraPath ? <path d={extraPath} className="chart-line chart-line-dashed" /> : null}
         <path d={path} className="chart-line chart-line-primary" />
-        {seriesValues.map((value, index) => (
+        {seriesValues.map((value, index) => value === null ? null : (
           <circle key={`${seriesLabels[index]}-${index}`} cx={getX(index)} cy={getY(value)} r="4" className="chart-point-primary" />
         ))}
-        {endLabel && lastIndex >= 0 ? (
+        {endLabel && lastIndex >= 0 && seriesValues[lastIndex] !== null ? (
           <text x={getX(lastIndex)} y={Math.max(14, getY(seriesValues[lastIndex]) - 10)} textAnchor={lastIndex === 0 ? "middle" : "end"} className="chart-end-label">
             {endLabel}
           </text>
@@ -445,9 +450,12 @@ function EvolutionView({ evolution, fallbackName, clinicName, logoUrl, token }) 
   const shortLabels = series.labels.map(shortDay);
   const range = shortLabels.length > 1 ? `${shortLabels[0]} a ${shortLabels[shortLabels.length - 1]}` : shortLabels[0] || "";
   const compared = series.points.length >= 2;
-  const last = series.points.length - 1;
-  const wellnessDelta = compared ? Math.round(series.wellness[last] - series.wellness[0]) : 0;
+  const latestOf = (values) => values.filter((value) => value !== null).at(-1) ?? null;
+  const firstOf = (values) => values.find((value) => value !== null) ?? null;
+  const known = (values) => values.filter((value) => value !== null).length;
+  const wellnessDelta = known(series.wellness) >= 2 ? Math.round(latestOf(series.wellness) - firstOf(series.wellness)) : 0;
   const era = (value, unit = "") => {
+    if (value === null) return "";
     const text = metricText(value);
     return unit ? `era ${text} ${unit}` : `era ${text}`;
   };
@@ -473,13 +481,13 @@ function EvolutionView({ evolution, fallbackName, clinicName, logoUrl, token }) 
             <div className="evolution-stats">
               <EvolutionStat
                 label="Bem-estar"
-                value={metricText(series.wellness[last])}
+                value={metricText(latestOf(series.wellness))}
                 hint={wellnessDelta ? `${wellnessDelta > 0 ? "+" : ""}${wellnessDelta} desde o início` : ""}
                 hintTone={wellnessDelta > 0 ? "gain" : wellnessDelta < 0 ? "down" : ""}
               />
-              <EvolutionStat label="Dor" value={metricText(series.pain[last])} hint={compared ? era(series.pain[0]) : ""} />
-              <EvolutionStat label="Estresse" value={metricText(series.stress[last])} hint={compared ? era(series.stress[0]) : ""} />
-              <EvolutionStat label="Sono" value={`${metricText(series.sleep[last])} h`} hint={compared ? era(series.sleep[0], "h") : ""} />
+              <EvolutionStat label="Dor" value={metricText(latestOf(series.pain))} hint={known(series.pain) >= 2 ? era(firstOf(series.pain)) : ""} />
+              <EvolutionStat label="Estresse" value={metricText(latestOf(series.stress))} hint={known(series.stress) >= 2 ? era(firstOf(series.stress)) : ""} />
+              <EvolutionStat label="Sono" value={latestOf(series.sleep) === null ? "—" : `${metricText(latestOf(series.sleep))} h`} hint={known(series.sleep) >= 2 ? era(firstOf(series.sleep), "h") : ""} />
               {customSeries.map((item) => {
                 const latest = item.points[item.points.length - 1].value;
                 const first = item.points[0].value;
@@ -500,7 +508,9 @@ function EvolutionView({ evolution, fallbackName, clinicName, logoUrl, token }) 
           <div className="evolution-charts">
             {hasChart ? (
               <>
-                <SimpleLineChart wide title="Seu bem-estar" values={series.wellness} labels={shortLabels} max={100} endLabel={metricText(series.wellness[last])} />
+                {known(series.wellness) >= 2 ? (
+                  <SimpleLineChart wide title="Seu bem-estar" values={series.wellness} labels={shortLabels} max={100} endLabel={metricText(latestOf(series.wellness))} />
+                ) : null}
                 <SimpleLineChart
                   wide
                   title="Dor e estresse"
@@ -864,6 +874,10 @@ export default function ClientPortal() {
           return;
         }
         if (!snapshot.exists()) {
+          setError("Este link não está mais disponível.");
+          return;
+        }
+        if (snapshot.data().status === "desativado") {
           setError("Este link não está mais disponível.");
           return;
         }
@@ -1286,7 +1300,7 @@ export default function ClientPortal() {
         </div>
       </section>
     </main>
-    {followup ? <ClientAccessPrompts clinicName={link.clinicName} /> : null}
+    {followup ? <ClientAccessPrompts clinicName={link.clinicName} hideInstall /> : null}
     </>
   );
 }

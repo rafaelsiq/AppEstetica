@@ -15,6 +15,10 @@ export function isClientFeedback(item) {
   return item?.kind === "feedback" || item?.source === "cliente";
 }
 
+function optionalNumber(value) {
+  return value === null || value === undefined || value === "" ? null : Number(value);
+}
+
 export function slimCheckpoints(checkpoints) {
   return [...checkpoints]
     .filter((item) => item.date && !isClientFeedback(item))
@@ -22,9 +26,9 @@ export function slimCheckpoints(checkpoints) {
     .map((item) => ({
       date: item.date,
       sessionNumber: item.sessionNumber || "",
-      painLevel: Number(item.painLevel || 0),
-      stressLevel: Number(item.stressLevel || 0),
-      sleepHours: Number(item.sleepHours || 0),
+      painLevel: optionalNumber(item.painLevel),
+      stressLevel: optionalNumber(item.stressLevel),
+      sleepHours: optionalNumber(item.sleepHours),
       sessionType: item.sessionType || "",
       moment: item.moment || "clinica",
       parameters: normalizeReadings(item.parameters)
@@ -33,6 +37,11 @@ export function slimCheckpoints(checkpoints) {
 
 function isEmptyAnswer(value) {
   return value == null || value === "" || (Array.isArray(value) && value.length === 0);
+}
+
+function sameAnswer(first, second) {
+  const normalize = (value) => JSON.stringify(Array.isArray(value) ? [...value].sort() : value);
+  return normalize(first) === normalize(second);
 }
 
 export function sanitizeLogoDataUrl(value) {
@@ -111,6 +120,25 @@ export async function createShareLink({
   });
 
   return token;
+}
+
+// Desativa o endereço sem apagar o registro: os aparelhos que já recebem avisos continuam recebendo.
+export async function revokeShareLinks(uid, links) {
+  await Promise.all((links || []).map(async (link) => {
+    const publicRef = doc(db, "clientLinks", link.id);
+    const publicSnap = await getDoc(publicRef);
+    if (publicSnap.exists()) {
+      await updateDoc(publicRef, { status: "desativado" });
+    }
+    if (link.type === "evolucao") {
+      const secretSnap = await getDoc(doc(db, "clientLinks", link.id, "secret", "access"));
+      const key = secretSnap.exists() ? secretSnap.data().phoneKey : "";
+      if (key) {
+        await deleteDoc(doc(db, "clientLinks", link.id, "views", key));
+      }
+    }
+    await updateDoc(doc(db, "users", uid, "shareLinks", link.id), { status: "desativado" });
+  }));
 }
 
 export async function createFirstContactLink({ uid, clinicName, clinicPhone, logoDataUrl = "" }) {
@@ -245,7 +273,7 @@ export async function syncClinicLogo(uid, logoDataUrl) {
 export async function syncEvolutionInstagram(uid, instagram) {
   const handle = clinicHandle(instagram);
   const linksSnap = await getDocs(collection(db, "users", uid, "shareLinks"));
-  const evolutions = linksSnap.docs.filter((item) => item.data().type === "evolucao");
+  const evolutions = linksSnap.docs.filter((item) => item.data().type === "evolucao" && item.data().status !== "desativado");
   await Promise.all(evolutions.map(async (item) => {
     const secretSnap = await getDoc(doc(db, "clientLinks", item.id, "secret", "access"));
     const key = secretSnap.exists() ? secretSnap.data().phoneKey : "";
@@ -290,11 +318,17 @@ export async function importSubmittedLink(uid, link, helpers) {
     const existingSnap = await getDoc(anamneseRef);
     const existing = existingSnap.exists() ? existingSnap.data() : {};
     const patch = {};
+    const pending = {};
     Object.entries(answers).forEach(([key, value]) => {
       if (isEmptyAnswer(existing[key])) {
         patch[key] = value;
+      } else if (!isEmptyAnswer(value) && !sameAnswer(existing[key], value)) {
+        pending[key] = value;
       }
     });
+    if (Object.keys(pending).length) {
+      patch.pendingAnswers = pending;
+    }
     if (Array.isArray(patch.painAreas) && (!Array.isArray(existing.painSelections) || existing.painSelections.length === 0)) {
       const selections = patch.painAreas.map((label) => helpers.defaultPain(label)).filter(Boolean);
       patch.painSelections = selections;
@@ -348,7 +382,7 @@ async function refreshEvolutionSnapshot(uid, link, checkpoints) {
   const linksSnap = await getDocs(collection(db, "users", uid, "shareLinks"));
   const evolution = linksSnap.docs
     .map((item) => ({ id: item.id, ...item.data() }))
-    .find((item) => item.clientId === link.clientId && item.type === "evolucao");
+    .find((item) => item.clientId === link.clientId && item.type === "evolucao" && item.status !== "desativado");
   if (!evolution) {
     return;
   }
