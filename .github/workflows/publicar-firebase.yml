@@ -31,6 +31,9 @@ jobs:
         with:
           workload_identity_provider: projects/579519704866/locations/global/workloadIdentityPools/github-push/providers/github
           service_account: publicar-site@clinica-estetica-a219.iam.gserviceaccount.com
+      # Se o GitHub não puder usar a conta publicar-site, o motivo aparece aqui.
+      - name: Conferir o acesso ao Google
+        run: gcloud auth print-access-token > /dev/null
       - name: Buscar a configuração do site no Firebase
         working-directory: frontend
         run: |
