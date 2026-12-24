@@ -34,7 +34,15 @@ jobs:
       - name: Buscar a configuração do site no Firebase
         working-directory: frontend
         run: |
-          firebase apps:sdkconfig WEB --project "$PROJETO" --json > "$RUNNER_TEMP/sdk.json"
+          # Com --json o erro do Firebase sai no arquivo; o cat o mostra no registro.
+          firebase apps:list WEB --project "$PROJETO" --json > "$RUNNER_TEMP/apps.json" || { cat "$RUNNER_TEMP/apps.json"; exit 1; }
+          APP=$(node -e '
+            const apps = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).result;
+            if (!apps.length) throw new Error("Nenhum app Web no projeto Firebase");
+            console.error("Apps Web:", apps.map((app) => `${app.displayName || "sem nome"} (${app.appId})`).join(", "));
+            console.log(apps[0].appId);
+          ' "$RUNNER_TEMP/apps.json")
+          firebase apps:sdkconfig WEB "$APP" --project "$PROJETO" --json > "$RUNNER_TEMP/sdk.json" || { cat "$RUNNER_TEMP/sdk.json"; exit 1; }
           node -e '
             const fs = require("fs");
             const config = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).result.sdkConfig;
