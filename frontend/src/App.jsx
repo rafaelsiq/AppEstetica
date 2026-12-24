@@ -20,6 +20,26 @@ import {
 } from "firebase/firestore";
 import { auth, db } from "./firebase";
 import ModalClose from "./ModalClose";
+import usePressLoupe from "./usePressLoupe.jsx";
+import { compressImageFile } from "./imageFile";
+import { PostureCard, PostureCompare, PostureDetail, PostureEditor, PostureHistory, buildPostureDraft } from "./PosturalAnalysis.jsx";
+import { postureSeries, sortAssessments } from "./posture";
+import { addPostureToBatch, deletePosture, removePostureFromBatch, savePosture } from "./postureStore";
+import { exportPosturePdf } from "./posturePdf";
+import SkinFields from "./SkinFields.jsx";
+import {
+  SKIN_INTAKE_FIELDS,
+  SKIN_INTAKE_STEPS,
+  SKIN_INTAKE_TRIGGER,
+  SKIN_SESSION_TYPE,
+  cleanSkin,
+  emptySkinIntake,
+  normalizeSkinIntake,
+  skinEntries,
+  skinIntakeText,
+  skinSeries,
+  skinSummary
+} from "./skin";
 import { phoneKey } from "./clientQuiz";
 import { applyClinicIcon } from "./pageIcon";
 import NotificationLists from "./NotificationLists.jsx";
@@ -87,10 +107,15 @@ const ANSWER_LABELS = {
   habitOptions: "Hábitos",
   healthConditions: "Condições de saúde",
   pregnant: "Gestante",
-  lactating: "Lactante"
+  lactating: "Lactante",
+  ...Object.fromEntries(SKIN_INTAKE_FIELDS.map((field) => [field.key, field.label]))
 };
 
 function describeAnswer(field, value) {
+  const skinField = SKIN_INTAKE_FIELDS.find((item) => item.key === field);
+  if (skinField) {
+    return skinIntakeText(skinField, value);
+  }
   if (Array.isArray(value)) {
     return value.length ? value.join(", ") : "nada marcado";
   }
@@ -293,7 +318,7 @@ const HEALTH_CONDITIONS = [
   "Pressão alterada"
 ];
 
-const SESSION_TYPES = ["Miofascial", "Relaxante", "Facial", "Drenagem", "Esportiva"];
+const SESSION_TYPES = ["Miofascial", "Relaxante", "Facial", "Drenagem", "Esportiva", SKIN_SESSION_TYPE];
 const PHOTO_POSITION_OPTIONS = ["Frente", "Costas", "Perfil esquerdo", "Perfil direito"];
 const PHOTO_POSITION_OTHER = "Outra posição";
 const MEASUREMENT_COLORS = ["#24695c", "#c06b19", "#3a5ac7", "#9b3d6b", "#1f7a8c", "#6b4c9a"];
@@ -655,7 +680,8 @@ function buildEmptyAnamnese(client) {
     gestatingTime: "",
     lactating: "",
     observations: "",
-    signatureName: ""
+    signatureName: "",
+    ...emptySkinIntake()
   };
 }
 
@@ -709,6 +735,7 @@ function normalizeAnamneseRecord(rawData = {}, client = null) {
     menstrualPeriod: data.menstrualPeriod || "",
     pregnant: normalizeSingleChoice(data.pregnant, ["sim", "nao"]),
     gestatingTime: data.gestatingTime || "",
+    ...normalizeSkinIntake(data),
     lactating: normalizeSingleChoice(data.lactating, ["sim", "nao"]),
     observations: data.observations || "",
     signatureName: data.signatureName || ""
@@ -724,7 +751,8 @@ function buildEmptyCheckpoint() {
     stressLevel: "",
     sleepHours: "",
     observations: "",
-    parameterValues: {}
+    parameterValues: {},
+    skin: {}
   };
 }
 
@@ -1064,35 +1092,6 @@ function groupPhotosByCheckpoint(checkpoints, photos) {
   return { grouped, unlinked };
 }
 
-async function compressImageFile(file, maxDimension = 1280, quality = 0.82) {
-  const dataUrl = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("Não foi possível ler a imagem."));
-    reader.readAsDataURL(file);
-  });
-
-  const image = await new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("Não foi possível carregar a imagem."));
-    img.src = dataUrl;
-  });
-
-  const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
-  const width = Math.max(1, Math.round(image.width * scale));
-  const height = Math.max(1, Math.round(image.height * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d");
-  if (!context) {
-    throw new Error("Não foi possível preparar a imagem para upload.");
-  }
-  context.drawImage(image, 0, 0, width, height);
-  return canvas.toDataURL("image/jpeg", quality);
-}
-
 async function compressLogoFile(file) {
   const dataUrl = await new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1333,172 +1332,6 @@ function normalizeClientNameKey(value) {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ");
-}
-
-const PRESS_LOUPE_SIZE = 120;
-const PRESS_LOUPE_ZOOM = 2.5;
-const PRESS_LOUPE_GAP = 40;
-const PRESS_LOUPE_HOLD_MS = 180;
-
-// Segurar sobre uma imagem mostra uma lupa; o ponto é escolhido onde o dedo/mouse é solto.
-// No toque, a lupa só aparece depois de um instante parado, para não travar a rolagem da página.
-function usePressLoupe({ enabled, ignoreSelector = "button", onPressStart, onRelease }) {
-  const [press, setPress] = useState(null);
-  const canvasNodeRef = useRef(null);
-  const imageRef = useRef(null);
-  const pressRef = useRef(null);
-  const scrollBlockerRef = useRef(null);
-
-  const canvasRef = useCallback((node) => {
-    if (canvasNodeRef.current && scrollBlockerRef.current) {
-      canvasNodeRef.current.removeEventListener("touchmove", scrollBlockerRef.current);
-    }
-    canvasNodeRef.current = node;
-    if (node) {
-      scrollBlockerRef.current = (event) => {
-        if (pressRef.current?.active) {
-          event.preventDefault();
-        }
-      };
-      node.addEventListener("touchmove", scrollBlockerRef.current, { passive: false });
-    }
-  }, []);
-
-  useEffect(() => () => clearTimeout(pressRef.current?.timer), []);
-
-  const pointFromClient = (clientX, clientY) => {
-    const rect = canvasNodeRef.current.getBoundingClientRect();
-    const px = Math.min(Math.max(clientX - rect.left, 0), rect.width);
-    const py = Math.min(Math.max(clientY - rect.top, 0), rect.height);
-    return { px, py, width: rect.width, height: rect.height, x: (px / rect.width) * 100, y: (py / rect.height) * 100 };
-  };
-
-  const cancel = () => {
-    const state = pressRef.current;
-    if (state) {
-      clearTimeout(state.timer);
-    }
-    pressRef.current = null;
-    setPress(null);
-    return state;
-  };
-
-  const handlePointerDown = (event) => {
-    if (!enabled || event.button > 0 || (ignoreSelector && event.target.closest(ignoreSelector))) {
-      return;
-    }
-    cancel();
-    const point = pointFromClient(event.clientX, event.clientY);
-    const isTouch = event.pointerType === "touch";
-    const state = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      active: !isTouch,
-      last: point,
-      timer: null
-    };
-    pressRef.current = state;
-    onPressStart?.();
-    if (isTouch) {
-      state.timer = setTimeout(() => {
-        state.active = true;
-        setPress(state.last);
-      }, PRESS_LOUPE_HOLD_MS);
-    } else {
-      try {
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      } catch {
-        // Sem captura o arraste ainda funciona enquanto o ponteiro estiver sobre a imagem.
-      }
-      setPress(point);
-    }
-  };
-
-  const handlePointerMove = (event) => {
-    const state = pressRef.current;
-    if (!state || state.pointerId !== event.pointerId) {
-      return;
-    }
-    state.last = pointFromClient(event.clientX, event.clientY);
-    if (state.active) {
-      setPress(state.last);
-    } else if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) > 10) {
-      // Arrastou antes de segurar: é rolagem da página, não seleção.
-      cancel();
-    }
-  };
-
-  const handlePointerUp = (event) => {
-    if (!pressRef.current || pressRef.current.pointerId !== event.pointerId) {
-      return;
-    }
-    const state = cancel();
-    onRelease(state.active ? state.last : pointFromClient(event.clientX, event.clientY));
-  };
-
-  const canvasProps = {
-    ref: canvasRef,
-    "data-press-loupe": enabled ? "true" : "false",
-    onPointerDown: handlePointerDown,
-    onPointerMove: handlePointerMove,
-    onPointerUp: handlePointerUp,
-    onPointerCancel: cancel,
-    onContextMenu: (event) => {
-      if (enabled) {
-        event.preventDefault();
-      }
-    }
-  };
-
-  const renderLoupe = ({ label, markerClassName }) => {
-    const image = imageRef.current;
-    if (!press || !image || !image.naturalWidth) {
-      return null;
-    }
-    // A imagem pode usar object-fit: contain, então calcula a área realmente desenhada dentro da caixa.
-    const boxWidth = image.clientWidth;
-    const boxHeight = image.clientHeight;
-    const scale = Math.min(boxWidth / image.naturalWidth, boxHeight / image.naturalHeight);
-    const drawnWidth = image.naturalWidth * scale;
-    const drawnHeight = image.naturalHeight * scale;
-    const offsetX = (boxWidth - drawnWidth) / 2;
-    const offsetY = (boxHeight - drawnHeight) / 2;
-    const size = PRESS_LOUPE_SIZE;
-    const half = size / 2;
-
-    // Prefere a lupa acima do dedo; se não couber, abaixo; senão, ao lado.
-    let left = Math.min(Math.max(press.px, half), Math.max(half, press.width - half)) - half;
-    let top = press.py - PRESS_LOUPE_GAP - size;
-    if (top < 0) {
-      top = press.py + PRESS_LOUPE_GAP;
-      if (top + size > press.height) {
-        top = Math.min(Math.max(press.py - half, 0), Math.max(0, press.height - size));
-        left = press.px > press.width / 2
-          ? Math.max(0, press.px - PRESS_LOUPE_GAP - size)
-          : Math.min(Math.max(0, press.width - size), press.px + PRESS_LOUPE_GAP);
-      }
-    }
-
-    return (
-      <>
-        <span className={markerClassName} style={{ left: `${press.x}%`, top: `${press.y}%` }} aria-hidden />
-        <div className="press-loupe" style={{ left, top, width: size, height: size }} aria-hidden>
-          <div
-            className="press-loupe-lens"
-            style={{
-              backgroundImage: `url(${image.currentSrc || image.src})`,
-              backgroundSize: `${drawnWidth * PRESS_LOUPE_ZOOM}px ${drawnHeight * PRESS_LOUPE_ZOOM}px`,
-              backgroundPosition: `${half - (press.px - offsetX) * PRESS_LOUPE_ZOOM}px ${half - (press.py - offsetY) * PRESS_LOUPE_ZOOM}px`
-            }}
-          />
-          {label ? <span className="press-loupe-label">{label}</span> : null}
-        </div>
-      </>
-    );
-  };
-
-  return { press, imageRef, canvasProps, cancel, renderLoupe };
 }
 
 function PainMapSelector({ painSelections, onSelectRegion, onRemoveRegion, isEditable }) {
@@ -2394,7 +2227,7 @@ function formatSleepChip(hours, feedback) {
   return `${text} h`;
 }
 
-function SessionDetail({ checkpoint, photos, onDelete, onEdit }) {
+function SessionDetail({ checkpoint, photos, postures, onDelete, onEdit }) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   if (!checkpoint) {
@@ -2460,6 +2293,20 @@ function SessionDetail({ checkpoint, photos, onDelete, onEdit }) {
           ) : null}
         </div>
       </header>
+      {checkpoint.sessionType === SKIN_SESSION_TYPE ? (
+        <section className="session-detail-block">
+          <h4>Limpeza de pele</h4>
+          {skinEntries(checkpoint.skin).length ? (
+            <ul className="skin-entries">
+              {skinEntries(checkpoint.skin).map((entry) => (
+                <li key={entry.key}><span>{entry.label}</span>{entry.value}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted-text">Sem respostas registradas.</p>
+          )}
+        </section>
+      ) : (
       <div className="session-stat-grid">
         <div>
           <span>Bem-estar</span>
@@ -2478,6 +2325,7 @@ function SessionDetail({ checkpoint, photos, onDelete, onEdit }) {
           <strong>{formatSleepChip(checkpoint.sleepHours, feedback)}</strong>
         </div>
       </div>
+      )}
       <section className="session-detail-block">
         <h4>Observações</h4>
         <p>{checkpoint.observations?.trim() ? checkpoint.observations : "Sem observações nesta sessão."}</p>
@@ -2513,6 +2361,20 @@ function SessionDetail({ checkpoint, photos, onDelete, onEdit }) {
           )}
         </section>
       )}
+      {postures?.items.length ? (
+        <section className="session-detail-block">
+          <h4>Análise postural</h4>
+          {postures.items.map((assessment) => (
+            <PostureCard
+              key={assessment.id}
+              assessment={assessment}
+              photoById={postures.photoById}
+              origin="Ver medidas"
+              onOpen={() => postures.onOpen(assessment)}
+            />
+          ))}
+        </section>
+      ) : null}
       {readings.length > 0 ? (
         <ul className="session-reading-list">
           {readings.map((item) => (
@@ -3017,6 +2879,15 @@ export default function App() {
   const [photoMessageTone, setPhotoMessageTone] = useState("success");
   const [anamneseMessage, setAnamneseMessage] = useState("");
   const [pendingAnswers, setPendingAnswers] = useState(null);
+  const [assessments, setAssessments] = useState([]);
+  const [posturePhotos, setPosturePhotos] = useState([]);
+  const [postureDrafts, setPostureDrafts] = useState([]);
+  const [postureEditor, setPostureEditor] = useState(null);
+  const [postureViewId, setPostureViewId] = useState("");
+  const [isPostureCompareOpen, setIsPostureCompareOpen] = useState(false);
+  const [postureSaving, setPostureSaving] = useState(false);
+  const [postureError, setPostureError] = useState("");
+  const postureCloseRef = useRef(null);
   const [shareLinks, setShareLinks] = useState([]);
   const [shareNotice, setShareNotice] = useState(null);
   const [shareBusy, setShareBusy] = useState("");
@@ -3098,6 +2969,12 @@ export default function App() {
       setClientHasAnamnese(false);
       setCheckpoints([]);
       setPhotoAnalyses([]);
+      setAssessments([]);
+      setPosturePhotos([]);
+      setPostureDrafts([]);
+      setPostureEditor(null);
+      setPostureViewId("");
+      setIsPostureCompareOpen(false);
       setPhotoForm(buildEmptyPhotoAnalysis());
       setDraftPhotos([]);
       setPhotoMessage("");
@@ -3238,6 +3115,12 @@ export default function App() {
       setClientHasAnamnese(false);
       setCheckpoints([]);
       setPhotoAnalyses([]);
+      setAssessments([]);
+      setPosturePhotos([]);
+      setPostureDrafts([]);
+      setPostureEditor(null);
+      setPostureViewId("");
+      setIsPostureCompareOpen(false);
       setPhotoForm(buildEmptyPhotoAnalysis());
       setDraftPhotos([]);
       setPhotoMessage("");
@@ -3550,6 +3433,12 @@ export default function App() {
       setParameterError("");
       setIsParameterEditorOpen(false);
       setPhotoAnalyses([]);
+      setAssessments([]);
+      setPosturePhotos([]);
+      setPostureDrafts([]);
+      setPostureEditor(null);
+      setPostureViewId("");
+      setIsPostureCompareOpen(false);
       setPhotoForm(buildEmptyPhotoAnalysis());
       setDraftPhotos([]);
       setPhotoMessage("");
@@ -3601,6 +3490,15 @@ export default function App() {
       setTrackingParameters(loaded);
     });
 
+    const unsubscribeAssessments = onSnapshot(
+      collection(db, "users", user.uid, "anamneses", selectedClient.id, "posturalAssessments"),
+      (snapshot) => setAssessments(sortAssessments(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))))
+    );
+    const unsubscribePosturePhotos = onSnapshot(
+      collection(db, "users", user.uid, "anamneses", selectedClient.id, "posturalPhotos"),
+      (snapshot) => setPosturePhotos(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })))
+    );
+
     const unsubscribePhotoAnalyses = onSnapshot(photoAnalysesRef, (snapshot) => {
       const loaded = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
       setPhotoAnalyses(sortByDate(loaded));
@@ -3611,6 +3509,8 @@ export default function App() {
       unsubscribeCheckpoints();
       unsubscribeParameters();
       unsubscribePhotoAnalyses();
+      unsubscribeAssessments();
+      unsubscribePosturePhotos();
     };
   }, [user, selectedClient]);
 
@@ -4068,12 +3968,13 @@ export default function App() {
     const sessionChanged = followupScreen === "create" && (
       JSON.stringify(checkpointForm) !== checkpointStartRef.current ||
       draftPhotos.length > 0 ||
+      postureDrafts.length > 0 ||
       photoDraftHasProgress(photoForm)
     );
     return anamneseChanged || sessionChanged;
   };
 
-  unsavedRef.current = () => Boolean(selectedClientView) && hasUnsavedRecordChanges();
+  unsavedRef.current = () => Boolean(selectedClientView) && (Boolean(postureEditor) || hasUnsavedRecordChanges());
 
   const confirmDiscard = () => !hasUnsavedRecordChanges() || window.confirm("Há informações não salvas. Sair e descartar?");
 
@@ -4091,6 +3992,10 @@ export default function App() {
       return false;
     }
     setEditingCheckpointId("");
+    setPostureDrafts([]);
+    setPostureEditor(null);
+    setPostureViewId("");
+    setIsPostureCompareOpen(false);
     setSelectedClientId("");
     setSelectedClientView(null);
     setAnamneseMessage("");
@@ -4591,6 +4496,13 @@ export default function App() {
       }
     ];
 
+    if (normalizedAnamnese.skinCare === "sim") {
+      sections.push({
+        title: "Limpeza de pele",
+        rows: SKIN_INTAKE_STEPS.map((field) => [field.label, skinIntakeText(field, normalizedAnamnese[field.key])])
+      });
+    }
+
     if (selectedClient.sex === "female") {
       sections.push({
         title: "Para mulheres",
@@ -4882,8 +4794,12 @@ export default function App() {
       return;
     }
 
-    const hasContent = [checkpointForm.painLevel, checkpointForm.stressLevel, checkpointForm.sleepHours, checkpointForm.sessionType, checkpointForm.observations.trim()]
-      .some((value) => value !== "") || parsedParameters.readings.length > 0 || photosToSave.length > 0;
+    const isSkin = checkpointForm.sessionType === SKIN_SESSION_TYPE;
+    const skin = isSkin ? cleanSkin(checkpointForm.skin) : {};
+    // Na limpeza de pele não há escalas de dor, estresse e sono.
+    const scales = isSkin ? { painLevel: "", stressLevel: "", sleepHours: "" } : checkpointForm;
+    const hasContent = Object.keys(skin).length > 0 || [scales.painLevel, scales.stressLevel, scales.sleepHours, checkpointForm.sessionType, checkpointForm.observations.trim()]
+      .some((value) => value !== "") || parsedParameters.readings.length > 0 || photosToSave.length > 0 || postureDrafts.length > 0;
     if (!hasContent) {
       setCheckpointError("Preencha pelo menos um dado da sessão antes de registrar.");
       return;
@@ -4899,9 +4815,10 @@ export default function App() {
         date: checkpointForm.date,
         sessionNumber: checkpointForm.sessionNumber.trim() || String(getNextSessionNumber(checkpoints)),
         sessionType: checkpointForm.sessionType,
-        painLevel: checkpointForm.painLevel === "" ? null : Number(checkpointForm.painLevel),
-        stressLevel: checkpointForm.stressLevel === "" ? null : Number(checkpointForm.stressLevel),
-        sleepHours: checkpointForm.sleepHours === "" ? null : Number(checkpointForm.sleepHours),
+        painLevel: scales.painLevel === "" ? null : Number(scales.painLevel),
+        stressLevel: scales.stressLevel === "" ? null : Number(scales.stressLevel),
+        sleepHours: scales.sleepHours === "" ? null : Number(scales.sleepHours),
+        skin,
         observations: checkpointForm.observations.trim(),
         parameters: parsedParameters.readings
       };
@@ -4915,6 +4832,22 @@ export default function App() {
       } else {
         batch.set(checkpointRef, { ...data, createdAt: serverTimestamp() });
       }
+      postureDrafts.forEach((draft) => {
+        addPostureToBatch(batch, {
+          uid: user.uid,
+          clientId: selectedClient.id,
+          draft: { ...draft, date: data.date },
+          origin: "sessao",
+          checkpointId: checkpointRef.id
+        });
+      });
+      if (editingCheckpointId) {
+        assessments
+          .filter((item) => item.checkpointId === editingCheckpointId)
+          .forEach((item) => {
+            batch.update(doc(db, "users", user.uid, "anamneses", selectedClient.id, "posturalAssessments", item.id), { date: data.date });
+          });
+      }
       photosToSave.forEach((photo) => {
         const photoRef = doc(
           collection(db, "users", user.uid, "anamneses", selectedClient.id, "photoAnalyses")
@@ -4925,6 +4858,7 @@ export default function App() {
 
       setCheckpointForm(buildEmptyCheckpoint());
       setDraftPhotos([]);
+      setPostureDrafts([]);
       setPhotoForm((previous) => ({
         ...buildEmptyPhotoAnalysis(),
         date: getTodayISODate()
@@ -4973,6 +4907,9 @@ export default function App() {
     relatedPhotos.forEach((photo) => {
       batch.delete(doc(db, "users", user.uid, "anamneses", selectedClient.id, "photoAnalyses", photo.id));
     });
+    assessments
+      .filter((item) => item.checkpointId === checkpointId)
+      .forEach((assessment) => removePostureFromBatch(batch, { uid: user.uid, clientId: selectedClient.id, assessment }));
     await batch.commit();
   };
 
@@ -5068,6 +5005,72 @@ export default function App() {
     }));
     setIsPhotoComposerOpen(false);
     showPhotoFeedback("Foto incluída neste acompanhamento. Ela será salva ao registrar.", "success", 2500);
+  };
+
+  const photoById = useMemo(
+    () => new Map(posturePhotos.map((photo) => [photo.id, photo.imageDataUrl])),
+    [posturePhotos]
+  );
+  const originLabel = useCallback((assessment) => {
+    if (assessment.origin !== "sessao") {
+      return "Ficha de anamnese";
+    }
+    const checkpoint = checkpoints.find((item) => item.id === assessment.checkpointId);
+    return checkpoint?.sessionNumber ? `Sessão ${checkpoint.sessionNumber}` : "Sessão";
+  }, [checkpoints]);
+  const viewedAssessment = assessments.find((item) => item.id === postureViewId) || null;
+  const previousAssessment = viewedAssessment ? assessments[assessments.indexOf(viewedAssessment) + 1] || null : null;
+
+  const openPosture = ({ target, assessment = null, draftIndex = -1 }) => {
+    const date = target === "session" ? checkpointForm.date : getTodayISODate();
+    const draft = draftIndex >= 0 ? postureDrafts[draftIndex] : null;
+    setPostureError("");
+    setPostureViewId("");
+    setPostureEditor({
+      target,
+      assessment,
+      draftIndex,
+      initial: draft || buildPostureDraft(assessment, photoById, date || getTodayISODate())
+    });
+  };
+
+  const handleSavePosture = async (draft) => {
+    if (!user || !selectedClient || !postureEditor) {
+      return;
+    }
+    // Análise nova feita dentro da sessão só é gravada quando a sessão for registrada.
+    if (postureEditor.target === "session" && !postureEditor.assessment) {
+      setPostureDrafts((previous) => postureEditor.draftIndex >= 0
+        ? previous.map((item, index) => (index === postureEditor.draftIndex ? draft : item))
+        : [...previous, draft]);
+      setCheckpointError("");
+      setPostureEditor(null);
+      return;
+    }
+    setPostureSaving(true);
+    setPostureError("");
+    try {
+      await savePosture({
+        uid: user.uid,
+        clientId: selectedClient.id,
+        draft,
+        origin: "anamnese",
+        existing: postureEditor.assessment
+      });
+      setPostureEditor(null);
+    } catch (error) {
+      setPostureError("Não foi possível salvar a análise. Tente novamente.");
+    } finally {
+      setPostureSaving(false);
+    }
+  };
+
+  const handleDeletePosture = async (assessment) => {
+    if (!user || !selectedClient || !window.confirm("Excluir esta análise postural e as fotos dela? Não dá para desfazer.")) {
+      return;
+    }
+    setPostureViewId("");
+    await deletePosture({ uid: user.uid, clientId: selectedClient.id, assessment });
   };
 
   const handleDeletePhotoAnalysis = async (analysisId) => {
@@ -5560,6 +5563,7 @@ export default function App() {
     checkpointStartRef.current = JSON.stringify(form);
     setCheckpointForm(form);
     setDraftPhotos([]);
+    setPostureDrafts([]);
     setPhotoForm(buildEmptyPhotoAnalysis());
     setPhotoMessage("");
     setIsPhotoComposerOpen(false);
@@ -5580,6 +5584,7 @@ export default function App() {
       stressLevel: String(checkpoint.stressLevel ?? ""),
       sleepHours: String(checkpoint.sleepHours ?? ""),
       observations: checkpoint.observations || "",
+      skin: checkpoint.skin || {},
       parameterValues: Object.fromEntries(
         normalizeReadings(checkpoint.parameters).map((item) => [item.id, String(item.value).replace(".", ",")])
       )
@@ -5711,6 +5716,13 @@ export default function App() {
       stay();
     } else if (bookingReview) {
       closeBookingReview();
+      stay();
+    } else if (postureEditor) {
+      postureCloseRef.current?.();
+      stay();
+    } else if (postureViewId || isPostureCompareOpen) {
+      setPostureViewId("");
+      setIsPostureCompareOpen(false);
       stay();
     } else if (selectedClientView) {
       if (followupScreen === "create") {
@@ -6844,6 +6856,46 @@ export default function App() {
         </div>
       ) : null}
 
+      {selectedClient && postureEditor ? (
+        <PostureEditor
+          clientName={selectedClient.name}
+          initial={postureEditor.initial}
+          title={postureEditor.assessment ? "Editar análise postural" : "Nova análise postural"}
+          consentText={`Autorização de imagem: ${consentLinks.length ? consentDecisionLabel(consentLinks.find((link) => link.imageUse) || consentLinks[0]) : "ainda não solicitada"}.`}
+          saving={postureSaving}
+          error={postureError}
+          closeRef={postureCloseRef}
+          onClose={() => setPostureEditor(null)}
+          onSave={handleSavePosture}
+        />
+      ) : null}
+      {selectedClient && viewedAssessment && !postureEditor ? (
+        <PostureDetail
+          assessment={viewedAssessment}
+          previous={previousAssessment}
+          photoById={photoById}
+          origin={originLabel(viewedAssessment)}
+          onClose={() => setPostureViewId("")}
+          onEdit={() => openPosture({ target: "record", assessment: viewedAssessment })}
+          onDelete={() => handleDeletePosture(viewedAssessment)}
+          onPdf={() => exportPosturePdf({
+            clientName: selectedClient.name,
+            clinicName: currentClinicName,
+            assessment: viewedAssessment,
+            previous: previousAssessment,
+            photoById
+          })}
+        />
+      ) : null}
+      {selectedClient && isPostureCompareOpen ? (
+        <PostureCompare
+          assessments={assessments}
+          photoById={photoById}
+          originLabel={originLabel}
+          onClose={() => setIsPostureCompareOpen(false)}
+        />
+      ) : null}
+
       {bookingReview ? (
         <div
           className="client-modal-backdrop app-modal-backdrop"
@@ -7439,6 +7491,14 @@ export default function App() {
                       </div>
                     </div>
                   ) : null}
+                  <PostureHistory
+                    assessments={assessments}
+                    photoById={photoById}
+                    originLabel={originLabel}
+                    onNew={() => openPosture({ target: "record" })}
+                    onOpen={(assessment) => setPostureViewId(assessment.id)}
+                    onCompare={() => setIsPostureCompareOpen(true)}
+                  />
                   <form className="anamnese-layout" onSubmit={handleSaveAnamnese}>
                 <PainMapSelector
                   painSelections={anamneseForm.painSelections}
@@ -7764,6 +7824,32 @@ export default function App() {
                 </div>
                 </section>
 
+                <section className="anamnese-section" id="anamnese-pele">
+                  <h5>Limpeza de pele</h5>
+                  {[SKIN_INTAKE_TRIGGER, ...(anamneseForm.skinCare === "sim" ? SKIN_INTAKE_STEPS : [])].map((field) => (
+                    <div key={field.key} className="question-block">
+                      <p className="question-title">{field === SKIN_INTAKE_TRIGGER ? "Faz limpeza de pele?" : field.label}</p>
+                      <div className="checkbox-grid">
+                        {field.options.map((option) => {
+                          const value = typeof option === "string" ? option : option.value;
+                          const multi = field.kind === "multi";
+                          return (
+                            <label key={value} className="checkbox-field">
+                              <input
+                                type={multi ? "checkbox" : "radio"}
+                                name={`anamnese-${field.key}`}
+                                checked={multi ? anamneseForm[field.key].includes(value) : anamneseForm[field.key] === value}
+                                onChange={() => (multi ? toggleArrayValue(field.key, value) : handleAnamneseFieldChange(field.key, value))}
+                              />
+                              {typeof option === "string" ? option : option.label}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </section>
+
                 <section className="anamnese-section" id="anamnese-saude">
                 <h5>Saúde</h5>
                 <div className="checkbox-grid">
@@ -7871,6 +7957,7 @@ export default function App() {
                       {[
                         ["anamnese-perguntas", "Perguntas-chave"],
                         ["anamnese-habitos", "Hábitos"],
+                        ["anamnese-pele", "Limpeza de pele"],
                         ["anamnese-saude", "Saúde"],
                         ...(selectedClient.sex === "female" ? [["anamnese-mulheres", "Para mulheres"]] : []),
                         ["anamnese-conclusao", "Conclusão"]
@@ -7946,9 +8033,15 @@ export default function App() {
                                         {!feedback && photoCount > 0 ? <span>{photoCount} foto{photoCount === 1 ? "" : "s"}</span> : null}
                                       </span>
                                       <span className="followup-session-chips">
-                                        <span>Dor {checkpoint.painLevel ?? "—"}</span>
-                                        <span>Estresse {checkpoint.stressLevel ?? "—"}</span>
-                                        <span>Sono {formatSleepChip(checkpoint.sleepHours, feedback)}</span>
+                                        {checkpoint.sessionType === SKIN_SESSION_TYPE ? (
+                                          skinSummary(checkpoint.skin || {}).map((text) => <span key={text}>{text}</span>)
+                                        ) : (
+                                          <>
+                                            <span>Dor {checkpoint.painLevel ?? "—"}</span>
+                                            <span>Estresse {checkpoint.stressLevel ?? "—"}</span>
+                                            <span>Sono {formatSleepChip(checkpoint.sleepHours, feedback)}</span>
+                                          </>
+                                        )}
                                       </span>
                                     </span>
                                     <time>{formatDayMonth(checkpoint.date)}</time>
@@ -7980,6 +8073,11 @@ export default function App() {
                         checkpoint={activeFollowup}
                         photos={activeFollowup ? photosByCheckpoint.grouped.get(activeFollowup.id) || [] : []}
                         onEdit={handleEditSession}
+                        postures={{
+                          items: activeFollowup ? assessments.filter((item) => item.checkpointId === activeFollowup.id) : [],
+                          photoById,
+                          onOpen: (assessment) => setPostureViewId(assessment.id)
+                        }}
                         onDelete={async (checkpointId) => {
                           await handleDeleteCheckpoint(checkpointId);
                           setSelectedCheckpointId("");
@@ -8038,6 +8136,10 @@ export default function App() {
                         </select>
                       </label>
                     </div>
+                    {checkpointForm.sessionType === SKIN_SESSION_TYPE ? (
+                      <SkinFields value={checkpointForm.skin} onChange={(skin) => handleCheckpointFieldChange("skin", skin)} />
+                    ) : (
+                      <>
                     <ScaleChoice
                       label="Dor"
                       hint="0 nenhuma · 10 máxima"
@@ -8050,7 +8152,10 @@ export default function App() {
                       value={checkpointForm.stressLevel}
                       onChange={(value) => handleCheckpointFieldChange("stressLevel", value)}
                     />
+                      </>
+                    )}
                     <div className="session-form-row">
+                      {checkpointForm.sessionType === SKIN_SESSION_TYPE ? null : (
                       <label>
                         Sono
                         <span className="input-suffix">
@@ -8065,6 +8170,7 @@ export default function App() {
                           <span>horas</span>
                         </span>
                       </label>
+                      )}
                       {trackingParameters.map((parameter) => (
                         <label key={parameter.id}>
                           {parameter.name}
@@ -8092,6 +8198,42 @@ export default function App() {
                         rows={3}
                       />
                     </label>
+                    <div className="session-photo-field">
+                      <span>Análise postural</span>
+                      {assessments.filter((item) => editingCheckpointId && item.checkpointId === editingCheckpointId).map((assessment) => (
+                        <PostureCard
+                          key={assessment.id}
+                          assessment={assessment}
+                          photoById={photoById}
+                          origin="Já salva nesta sessão · toque para editar"
+                          onOpen={() => openPosture({ target: "session", assessment })}
+                        />
+                      ))}
+                      {postureDrafts.map((draft, index) => (
+                        <PostureCard
+                          key={index}
+                          assessment={draft}
+                          photoById={photoById}
+                          origin="Será salva ao registrar a sessão"
+                          onOpen={() => openPosture({ target: "session", draftIndex: index })}
+                        >
+                          <button
+                            type="button"
+                            className="link-btn is-danger"
+                            onClick={() => {
+                              if (window.confirm("Remover esta análise postural?")) {
+                                setPostureDrafts((previous) => previous.filter((_, position) => position !== index));
+                              }
+                            }}
+                          >
+                            Remover
+                          </button>
+                        </PostureCard>
+                      ))}
+                      <button type="button" className="secondary-btn" onClick={() => openPosture({ target: "session" })}>
+                        Fazer análise postural
+                      </button>
+                    </div>
                     <div className="session-photo-field">
                       <span>Fotos</span>
                       <div className="session-photo-tiles">
@@ -8319,6 +8461,39 @@ export default function App() {
                     <SleepBarChart points={metricChartData} />
                     <InitialVsCurrentChart points={metricChartData} />
                     <SessionTypeDistributionChart points={checkpointChartData} />
+                    {skinSeries(checkpointChartData).acne.length ? (
+                      <MetricLineChart
+                        title="Acne (0 nenhuma · 3 intensa)"
+                        points={skinSeries(checkpointChartData).acne}
+                        domain={{ min: 0, max: 3, ticks: [0, 1, 2, 3] }}
+                        empty="Registre outra limpeza de pele para ver a evolução."
+                        pointStyle="open"
+                      />
+                    ) : null}
+                    {skinSeries(metricChartData).satisfaction.length ? (
+                      <MetricLineChart
+                        title="Nota da cliente para a limpeza"
+                        points={skinSeries(metricChartData).satisfaction}
+                        domain={{ min: 1, max: 5, ticks: [1, 3, 5] }}
+                        empty={`Nota ${skinSeries(metricChartData).satisfaction[0].value} de 5. O gráfico aparece a partir de duas respostas.`}
+                        pointStyle="open"
+                        color="#b8946a"
+                      />
+                    ) : null}
+                    {postureSeries(assessments).map((series) => (
+                      <MetricLineChart
+                        key={series.key}
+                        title={series.label}
+                        points={series.points}
+                        empty={`${formatChartNumber(series.points[0].value)}° ${series.points[0].direction}. Faça outra análise para ver a evolução.`}
+                        color="#1f4d43"
+                        pointStyle="open"
+                        formatY={(value) => `${formatChartNumber(value)}°`}
+                        aside={series.points.length >= 2 ? (
+                          <ChartDelta from={series.points[0].value} to={series.points.at(-1).value} suffix="°" positiveIsGood={false} />
+                        ) : null}
+                      />
+                    ))}
                     {angleChartSeries.map((series) => (
                       <AngleProgressChart key={series.label} series={series} />
                     ))}

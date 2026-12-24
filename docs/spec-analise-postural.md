@@ -1,6 +1,12 @@
 # Spec: análise postural
 
-Status: **para aprovação**. Nada desta spec foi implementado.
+Status: **implementado** (fases 1, 2 e 3 em versão simples). Onde o que foi construído difere do texto abaixo, vale esta lista:
+
+- Vistas: frente, costas, perfil direito e perfil esquerdo, à escolha.
+- Imagens ficam em `posturalPhotos` (com `assessmentId` e `view`), separadas das fotos de medição.
+- Comparação: duas análises lado a lado, com as medidas de antes e depois.
+- Ainda não feito: apagar ficha e fotos ao excluir a cliente; detecção automática de pontos; PDF elaborado; mostrar a análise à cliente.
+- Código: `posture.js` (medidas), `PosturalAnalysis.jsx` (telas), `postureStore.js`, `posturePdf.js`; testes em `posture.test.mjs`.
 
 ## 1. Objetivo
 

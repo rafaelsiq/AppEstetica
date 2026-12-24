@@ -1,3 +1,13 @@
+import {
+  SKIN_FEEDBACK_STEPS,
+  SKIN_INTAKE_FIELDS,
+  SKIN_INTAKE_STEPS,
+  SKIN_INTAKE_TRIGGER,
+  SKIN_SESSION_TYPE,
+  normalizeSkinIntake,
+  sanitizeSkinFeedback
+} from "./skin.js";
+
 export const QUIZ_PAIN_AREAS = [
   "Cabeça",
   "Pescoço",
@@ -76,7 +86,7 @@ export const QUIZ_HEALTH_CONDITIONS = [
   "Pressão alterada"
 ];
 
-export const QUIZ_SESSION_TYPES = ["Miofascial", "Relaxante", "Facial", "Drenagem", "Esportiva"];
+export const QUIZ_SESSION_TYPES = ["Miofascial", "Relaxante", "Facial", "Drenagem", "Esportiva", SKIN_SESSION_TYPE];
 
 export const QUIZ_SLEEP_OPTIONS = [
   { value: "4", label: "Menos de 5 horas" },
@@ -100,7 +110,8 @@ export const ANAMNESE_ANSWER_KEYS = [
   "habitOptions",
   "healthConditions",
   "pregnant",
-  "lactating"
+  "lactating",
+  ...SKIN_INTAKE_FIELDS.map((field) => field.key)
 ];
 
 export const FOLLOWUP_ANSWER_KEYS = ["painLevel", "stressLevel", "sleepHours"];
@@ -159,18 +170,26 @@ export function sanitizeAnamneseAnswers(raw = {}) {
       answers[key] = value;
     }
   });
+  Object.entries(normalizeSkinIntake(raw)).forEach(([key, value]) => {
+    if (value.length > 0) {
+      answers[key] = value;
+    }
+  });
   return answers;
 }
 
 export function sanitizeFollowupAnswers(raw = {}) {
+  const sessionType = pickSingle(raw.sessionType, QUIZ_SESSION_TYPES);
+  if (sessionType === SKIN_SESSION_TYPE) {
+    return { sessionType, ...sanitizeSkinFeedback(raw) };
+  }
   const painLevel = pickSingle(String(raw.painLevel ?? ""), SINGLE.painScale);
   const stressLevel = pickSingle(String(raw.stressLevel ?? ""), SINGLE.painScale);
   const sleepHours = pickSingle(String(raw.sleepHours ?? ""), QUIZ_SLEEP_OPTIONS.map((item) => item.value));
-  const sessionType = pickSingle(raw.sessionType, QUIZ_SESSION_TYPES);
   return {
     painLevel: painLevel || "0",
     stressLevel: stressLevel || "0",
-    sleepHours: sleepHours || "0",
+    ...(sleepHours ? { sleepHours } : {}),
     ...(sessionType ? { sessionType } : {})
   };
 }
@@ -202,13 +221,22 @@ export function buildAnamneseSteps(answers) {
     { key: "habitOptions", kind: "multi", title: "Algum hábito faz parte da sua rotina?", options: QUIZ_HABITS },
     { key: "healthConditions", kind: "multi", title: "Você tem alguma destas condições?", options: QUIZ_HEALTH_CONDITIONS },
     { key: "pregnant", kind: "single", title: "Está gestante?", options: [{ value: "sim", label: "Sim" }, { value: "nao", label: "Não" }] },
-    { key: "lactating", kind: "single", title: "Está amamentando?", options: [{ value: "sim", label: "Sim" }, { value: "nao", label: "Não" }] }
+    { key: "lactating", kind: "single", title: "Está amamentando?", options: [{ value: "sim", label: "Sim" }, { value: "nao", label: "Não" }] },
+    SKIN_INTAKE_TRIGGER
   );
+  if (answers.skinCare === "sim") {
+    steps.push(...SKIN_INTAKE_STEPS);
+  }
   return steps;
 }
 
-export function buildFollowupSteps() {
+export function buildFollowupSteps(answers = {}) {
+  const service = { key: "sessionType", kind: "single", title: "Qual atendimento você fez?", options: QUIZ_SESSION_TYPES };
+  if (answers.sessionType === SKIN_SESSION_TYPE) {
+    return [service, ...SKIN_FEEDBACK_STEPS];
+  }
   return [
+    service,
     { key: "painLevel", kind: "scale", title: "Como está a dor agora?", hint: "0 é nenhuma dor e 10 é o máximo." },
     { key: "stressLevel", kind: "scale", title: "Como está o estresse ou a tensão?", hint: "0 é tranquilo e 10 é muito tenso." },
     { key: "sleepHours", kind: "single", title: "Como foi o seu sono?", options: QUIZ_SLEEP_OPTIONS }

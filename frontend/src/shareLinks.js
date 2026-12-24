@@ -4,6 +4,7 @@ import { phoneKey, sanitizeAnamneseAnswers, sanitizeFollowupAnswers } from "./cl
 import { clinicHandle, sanitizeEvolutionStory } from "./evolutionStory";
 import { FIRST_CONTACT_SERVICE } from "./firstContact";
 import { IMAGE_CONSENT_TEXT, IMAGE_CONSENT_VERSION } from "./imageConsent";
+import { sanitizeSkinFeedback } from "./skin";
 import { normalizeReadings } from "./trackingParameters";
 import { siteOrigin } from "./siteUrl";
 
@@ -357,9 +358,10 @@ export async function importSubmittedLink(uid, link, helpers) {
         date: today,
         sessionNumber: "",
         sessionType: answers.sessionType || "",
-        painLevel: Number(answers.painLevel || 0),
-        stressLevel: Number(answers.stressLevel || 0),
-        sleepHours: Number(answers.sleepHours || 0),
+        painLevel: optionalNumber(answers.painLevel),
+        stressLevel: optionalNumber(answers.stressLevel),
+        sleepHours: optionalNumber(answers.sleepHours),
+        skin: sanitizeSkinFeedback(answers),
         observations: "",
         source: "cliente",
         kind: "feedback",

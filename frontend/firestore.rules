@@ -31,13 +31,32 @@ service cloud.firestore {
           "habitOptions",
           "healthConditions",
           "pregnant",
-          "lactating"
+          "lactating",
+          "skinCare",
+          "skinType",
+          "skinConcerns",
+          "skinSensitive",
+          "skinActives",
+          "skinAllergy",
+          "skinRecent",
+          "skinDailySunscreen"
         ]);
     }
 
     function followupAnswersOk(answers) {
       return answers is map
-        && answers.keys().hasOnly(["painLevel", "stressLevel", "sleepHours", "sessionType"]);
+        && answers.keys().hasOnly([
+          "painLevel",
+          "stressLevel",
+          "sleepHours",
+          "sessionType",
+          "skinFeel",
+          "skinReactions",
+          "skinRedness",
+          "skinSunscreen",
+          "skinHomeCare",
+          "skinSatisfaction"
+        ]);
     }
 
     function linkPublic(token) {

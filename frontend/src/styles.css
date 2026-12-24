@@ -12330,3 +12330,96 @@ input[type="radio"] {
 .evolution-body, .evolution-charts { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 /* A página da evolução não tem margem interna: a margem negativa antiga estourava a tela. */
 .evolution-page .evolution-shell .evolution-hero { margin: 0; }
+
+/* ---------- Análise postural ---------- */
+.posture-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(18, 32, 28, 0.55);
+}
+.posture-modal {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(560px, 100%);
+  max-height: 92vh;
+  border-radius: 20px;
+  background: #fff;
+  overflow: hidden;
+}
+.posture-modal.is-wide { width: min(980px, 100%); }
+.posture-modal-header { display: flex; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.posture-modal-header h4, .posture-modal-header p { margin: 0; }
+.posture-modal-header p { color: var(--text-2); font-size: 13px; }
+.posture-modal-body { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; overflow-y: auto; }
+.posture-modal-body > * { flex-shrink: 0; margin: 0; }
+.posture-modal-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px 20px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); }
+.posture-modal-footer .error-text { flex-basis: 100%; margin: 0; }
+.posture-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.posture-chips button {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.posture-chips button.is-done { border-color: #1f4d43; color: #1f4d43; }
+.posture-chips button.is-selected { border-color: #1f4d43; background: #1f4d43; color: #fff; }
+.posture-drop { display: grid; gap: 6px; justify-items: center; padding: 36px 20px; border: 1.5px dashed var(--text-3); border-radius: 14px; background: var(--primary-soft); text-align: center; cursor: pointer; }
+.posture-drop input, .posture-replace input { display: none; }
+.posture-drop span { color: var(--text-2); font-size: 13px; }
+.posture-replace { display: inline-flex; align-items: center; }
+.posture-photo { position: relative; align-self: center; width: fit-content; max-width: 100%; margin: 0 auto; line-height: 0; overflow: hidden; border-radius: 12px; }
+.posture-photo img { display: block; max-width: 100%; max-height: 60vh; -webkit-touch-callout: none; user-select: none; }
+.posture-photo.is-marking { overflow: visible; cursor: crosshair; }
+.posture-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.posture-lines line { stroke: #1f4d43; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.posture-lines line.is-plumb { stroke: #fff; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.posture-dot { position: absolute; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border: 2px solid #1f4d43; border-radius: 50%; background: #fff; pointer-events: none; box-sizing: border-box; }
+.posture-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(to right, rgba(255, 255, 255, 0.7) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.7) 1px, transparent 1px);
+  background-size: 12.5% 10%;
+}
+.posture-instruction { font-size: 15px; }
+.posture-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.posture-field { display: grid; gap: 6px; font-weight: 700; font-size: 13px; }
+.posture-field textarea, .posture-field input, .posture-field select { width: 100%; font-weight: 400; }
+.posture-metrics { display: grid; gap: 6px; padding: 0; list-style: none; }
+.posture-metrics li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 10px; background: #f4f4f1; }
+.posture-metrics small { display: block; color: var(--text-2); font-weight: 400; font-size: 12px; }
+.posture-metrics strong { text-align: right; }
+.posture-section { display: grid; gap: 10px; margin-bottom: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 16px; background: #fff; }
+.posture-section > header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.posture-section > header h3 { margin: 0; font-size: 16px; }
+.posture-section > header div { display: flex; gap: 8px; }
+.posture-list { display: grid; gap: 8px; max-height: 320px; overflow-y: auto; }
+.posture-card { display: flex; align-items: center; gap: 8px; min-width: 0; border: 1px solid var(--border); border-radius: 12px; }
+.posture-card-main { display: flex; flex: 1; min-width: 0; gap: 12px; padding: 10px; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+.posture-thumbs { display: flex; gap: 4px; }
+.posture-thumbs img { width: 44px; height: 68px; object-fit: cover; border-radius: 8px; }
+.posture-card-copy { display: grid; gap: 2px; min-width: 0; font-size: 13px; color: var(--text-2); }
+.posture-card-copy strong { color: var(--text); }
+.posture-card-copy em { margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: #fbf6ee; color: #8a6c46; font-style: normal; font-size: 11px; }
+.posture-photos { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.posture-photos figure { margin: 0; flex: 1 1 140px; max-width: 240px; text-align: center; font-size: 13px; }
+.posture-photos .posture-dot { width: 8px; height: 8px; margin: -4px 0 0 -4px; }
+.posture-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 640px) {
+  .posture-backdrop { padding: 0; }
+  .posture-modal { width: 100%; height: 100%; max-height: none; border-radius: 0; }
+  .posture-compare { gap: 8px; }
+}
+.skin-fields, .skin-field { display: grid; gap: 8px; }
+.skin-fields { gap: 14px; }
+.skin-field > span { font-weight: 700; font-size: 13px; }
+.skin-entries { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.skin-entries span { display: block; color: var(--text-2); font-size: 12px; }

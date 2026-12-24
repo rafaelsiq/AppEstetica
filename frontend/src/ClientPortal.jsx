@@ -945,7 +945,7 @@ export default function ClientPortal() {
       return [];
     }
     if (link.type === "acompanhamento") {
-      return buildFollowupSteps();
+      return buildFollowupSteps(answers);
     }
     if (link.type === "anamnese") {
       return buildAnamneseSteps(answers);
